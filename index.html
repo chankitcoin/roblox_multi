@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>Roblox Multi</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e6e8ee; --dim:#8a92a3; --ok:#3ecf8e; --warn:#f5a524; --bad:#f2555a; --acc:#4f8cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 "Segoe UI", Tahoma, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:960px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--dim); margin:0 0 22px; font-size:13px; }
+  h2 { font-size:16px; margin:30px 0 10px; display:flex; align-items:center; gap:10px; }
+  h2 .count { color:var(--dim); font-weight:400; font-size:13px; }
+  h3 { font-size:14px; color:var(--dim); font-weight:500; margin:26px 0 8px; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:12px; }
+  button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 14px; font:inherit; cursor:pointer; white-space:nowrap; }
+  button:hover:not(:disabled) { border-color:var(--acc); }
+  button:disabled { opacity:.45; cursor:default; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button.danger:hover { border-color:var(--bad); color:var(--bad); }
+  input[type=text] { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font:inherit; }
+  input[type=text]:focus { outline:none; border-color:var(--acc); }
+  #target { flex:1; min-width:260px; }
+  .toggle { margin-left:auto; display:flex; align-items:center; gap:8px; cursor:pointer; user-select:none; font-size:14px; }
+  .sw { width:40px; height:22px; border-radius:11px; background:var(--line); position:relative; transition:.2s; }
+  .sw::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; transition:.2s; }
+  .toggle.on .sw { background:var(--ok); } .toggle.on .sw::after { left:21px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { padding:10px 14px; text-align:left; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { color:var(--dim); font-weight:500; font-size:13px; }
+  tr:last-child td { border-bottom:0; }
+  .num { font-variant-numeric:tabular-nums; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:20px; font-size:12px; }
+  .pill.ok { background:#3ecf8e22; color:var(--ok); } .pill.warn { background:#f5a52422; color:var(--warn); } .pill.bad { background:#f2555a22; color:var(--bad); }
+  .empty { text-align:center; color:var(--dim); padding:30px; }
+  .acts { display:flex; gap:6px; justify-content:flex-end; }
+  .acts button { padding:4px 10px; font-size:13px; }
+  .name b { display:block; } .name small { color:var(--dim); }
+  .note { width:100%; min-width:110px; padding:4px 8px !important; font-size:13px !important; background:transparent !important; border-color:transparent !important; }
+  .note:hover, .note:focus { border-color:var(--line) !important; }
+  .chk { width:16px; height:16px; accent-color:var(--acc); }
+  .status { font-size:13px; color:var(--warn); min-height:20px; margin:0 0 8px; }
+  #log { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font:12.5px/1.7 Consolas, monospace; color:var(--dim); max-height:220px; overflow:auto; white-space:pre-wrap; margin:0; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--card); border:1px solid var(--line); padding:8px 16px; border-radius:8px; opacity:0; transition:.2s; pointer-events:none; }
+  #toast.show { opacity:1; }
+  .games { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }
+  .game { display:flex; align-items:center; gap:8px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:5px 6px 5px 5px; cursor:pointer; max-width:280px; }
+  .game:hover { border-color:#3a4150; }
+  .game.active { border-color:var(--acc); background:#4f8cff18; }
+  .game img, .game .ph { width:34px; height:34px; border-radius:7px; flex:none; background:var(--line); object-fit:cover; }
+  .game .gn { font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .game .gs { font-size:11.5px; color:var(--dim); display:block; }
+  .game .x { border:0; background:none; color:var(--dim); padding:2px 6px; font-size:15px; line-height:1; }
+  .game .x:hover { color:var(--bad); }
+  .pill.run { background:#4f8cff26; color:#7aa7ff; }
+  small.pid { display:block; color:var(--dim); font-size:11.5px; margin-top:2px; }
+  .grip { cursor:grab; color:var(--dim); padding-right:0 !important; user-select:none; font-size:16px; letter-spacing:-3px; }
+  .grip:hover { color:var(--text); }
+  tr.dragging { opacity:.4; }
+  tr.dragging td { background:#4f8cff14; }
+  .hint { color:var(--dim); font-size:12.5px; margin:8px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Roblox Multi</h1>
+  <p class="sub">เปิด Roblox หลายจอ แต่ละจอใช้บัญชีของตัวเอง ไม่ต้องล็อกอินใหม่</p>
+
+  <h2>บัญชี <span class="count" id="accCount"></span></h2>
+  <div class="bar">
+    <input type="text" id="target" placeholder="ลิงก์เกม, ลิงก์เซิร์ฟ VIP (roblox.com/share?code=…) หรือ Place ID" onchange="saveTarget()" oninput="markGames()">
+    <button onclick="saveGame()" title="บันทึกลิงก์นี้ไว้ในรายการเกม">☆ บันทึกเกม</button>
+    <button class="primary" id="playSel" onclick="play(true)">เปิดที่เลือก</button>
+    <button id="playAll" onclick="play(false)">เปิดทุกบัญชี</button>
+    <button id="addBtn" onclick="api('/api/account/add')">+ เพิ่มบัญชี</button>
+    <button id="cancelBtn" class="danger" style="display:none" onclick="api('/api/account/cancel', {}, true)">ยกเลิกล็อกอิน</button>
+  </div>
+  <div class="games" id="games"></div>
+  <p class="status" id="accStatus"></p>
+  <table>
+    <thead><tr><th style="width:28px;padding-right:0"></th><th style="width:36px"><input type="checkbox" class="chk" id="chkAll" onclick="checkAll(this.checked)"></th><th>บัญชี</th><th>โน้ต</th><th>สถานะ</th><th>เปิดล่าสุด</th><th></th></tr></thead>
+    <tbody id="accRows"><tr><td colspan="7" class="empty">กำลังโหลด…</td></tr></tbody>
+  </table>
+  <p class="hint">กด "เพิ่มบัญชี" แล้วล็อกอินในหน้าต่างที่เปิดขึ้น หน้าต่างจะปิดเองเมื่อล็อกอินสำเร็จ ข้อมูลล็อกอินเก็บเข้ารหัสไว้ในเครื่องนี้เท่านั้น ห้ามส่งไฟล์ accounts.json ให้ใคร</p>
+
+  <h2>จอที่เปิดอยู่ <span class="count" id="procCount"></span></h2>
+  <div class="bar">
+    <button onclick="api('/api/launch')">เปิด Roblox เปล่า</button>
+    <button onclick="api('/api/close')">ปิด Event ทุกจอ</button>
+    <span id="mutex" class="pill" style="padding:5px 12px"></span>
+    <div id="auto" class="toggle" onclick="toggleAuto()"><div class="sw"></div><span>ปิด Event อัตโนมัติ</span></div>
+  </div>
+  <table>
+    <thead><tr><th>PID</th><th>บัญชี</th><th class="num">หน่วยความจำ</th><th>สถานะ Event</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="5" class="empty">กำลังโหลด…</td></tr></tbody>
+  </table>
+
+  <h3>บันทึก</h3>
+  <pre id="log"></pre>
+</main>
+<div id="toast"></div>
+<script>
+let auto = true, targetLoaded = false;
+const selected = new Set();
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+async function api(path, body = {}, quiet = false) {
+  let j = {};
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    j = await r.json();
+    if (j.error) toast(j.error); else if (!quiet) toast('เรียบร้อย');
+  } catch (e) { toast('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้'); }
+  refresh();
+  return j;
+}
+
+function toggleAuto() { auto = !auto; $('auto').classList.toggle('on', auto); api('/api/auto', { enabled: auto }); }
+function saveTarget() { const v = $('target').value.trim(); if (v) api('/api/target', { target: v }, true); }
+let running = {};
+function focusPid(pid) { api('/api/focus', { pid }, true); }
+function killAcc(id, name) {
+  const pids = running[id] || [];
+  if (!pids.length || !confirm(`ปิดจอ Roblox ของ ${name}?`)) return;
+  pids.forEach(pid => api('/api/kill', { pid }, true));
+}
+
+// ---- ลากสลับลำดับบัญชี ----
+let dragRow = null, dragOrder = '';
+const rowOrder = () => [...$('accRows').querySelectorAll('tr[data-id]')].map(r => +r.dataset.id);
+function dragStart(e) {
+  dragRow = e.currentTarget; dragOrder = rowOrder().join();
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', dragRow.dataset.id);
+  setTimeout(() => dragRow && dragRow.classList.add('dragging'));
+}
+function dragOver(e) {
+  if (!dragRow) return;
+  e.preventDefault();
+  const tr = e.currentTarget;
+  if (tr === dragRow) return;
+  const r = tr.getBoundingClientRect();
+  tr.parentNode.insertBefore(dragRow, e.clientY < r.top + r.height / 2 ? tr : tr.nextSibling);
+}
+function dragEnd() {
+  if (!dragRow) return;
+  dragRow.classList.remove('dragging'); dragRow.draggable = false;
+  dragRow = null;
+  const ids = rowOrder();
+  if (ids.join() !== dragOrder) {
+    savingOrder = true;
+    api('/api/account/reorder', { userIds: ids }, true).finally(() => { savingOrder = false; refresh(); });
+  }
+}
+let savingOrder = false;
+document.addEventListener('mouseup', () => document.querySelectorAll('#accRows tr[draggable=true]').forEach(r => { if (r !== dragRow) r.draggable = false; }));
+
+let gamesJson = '';
+async function saveGame() {
+  const target = $('target').value.trim();
+  if (!target) { toast('ใส่ลิงก์เกมหรือ Place ID ก่อน'); $('target').focus(); return; }
+  toast('กำลังดึงชื่อเกม…');
+  await api('/api/game/save', { target });
+}
+function useGame(target) { $('target').value = target; markGames(); api('/api/target', { target }, true); }
+function removeGame(ev, target, name) { ev.stopPropagation(); if (confirm(`ลบ ${name} ออกจากรายการเกม?`)) api('/api/game/remove', { target }, true); }
+function renameGame(ev, target, name) {
+  ev.stopPropagation();
+  const n = prompt('ตั้งชื่อเกม', name);
+  if (n && n.trim()) api('/api/game/rename', { target, name: n.trim() }, true);
+}
+function markGames() {
+  const v = $('target').value.trim();
+  document.querySelectorAll('.game').forEach(g => g.classList.toggle('active', g.dataset.target === v));
+}
+function renderGames(games) {
+  const j = JSON.stringify(games);
+  if (j === gamesJson) return;
+  gamesJson = j;
+  $('games').innerHTML = games.map(g => {
+    const t = esc(JSON.stringify(g.target)), n = esc(JSON.stringify(g.name));
+    return `<div class="game" data-target="${esc(g.target)}" onclick="useGame(${t})" ondblclick="renameGame(event, ${t}, ${n})" title="${esc(g.target)}\nดับเบิลคลิกเพื่อเปลี่ยนชื่อ">
+      ${g.icon ? `<img src="${esc(g.icon)}" alt="">` : '<div class="ph"></div>'}
+      <div style="min-width:0"><div class="gn">${esc(g.name)}</div><span class="gs">${g.private ? 'เซิร์ฟส่วนตัว · ' : ''}${g.placeId}</span></div>
+      <button class="x" onclick="removeGame(event, ${t}, ${n})" title="ลบ">×</button>
+    </div>`;
+  }).join('');
+  markGames();
+}
+
+function checkAll(on) { document.querySelectorAll('.acc-chk').forEach(c => { c.checked = on; on ? selected.add(+c.dataset.id) : selected.delete(+c.dataset.id); }); }
+function pick(el) { el.checked ? selected.add(+el.dataset.id) : selected.delete(+el.dataset.id); }
+
+function play(onlySelected, ids) {
+  const target = $('target').value.trim();
+  if (!target) { toast('ใส่ลิงก์เกมหรือ Place ID ก่อน'); $('target').focus(); return; }
+  const userIds = ids || (onlySelected ? [...selected] : []);
+  if (onlySelected && !userIds.length) { toast('ยังไม่ได้เลือกบัญชี'); return; }
+  api('/api/play', { target, userIds });
+}
+
+function removeAcc(id, name) { if (confirm(`ลบบัญชี ${name} ออกจากรายการ?`)) api('/api/account/remove', { userId: id }); }
+async function checkAcc(id) { const j = await api('/api/account/check', { userId: id }, true); if (!j.error) toast(j.valid ? 'ใช้งานได้' : 'เซสชันหมดอายุ'); }
+function saveNote(el) { api('/api/account/note', { userId: +el.dataset.id, note: el.value }, true); }
+
+function procPill(p) {
+  if (p.error) return `<span class="pill bad" title="${esc(p.error)}">เข้าถึงไม่ได้</span>`;
+  return p.event ? '<span class="pill warn">ยังล็อกอยู่</span>' : '<span class="pill ok">ปิดแล้ว</span>';
+}
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch('/api/status')).json(); }
+  catch (e) { $('rows').innerHTML = $('accRows').innerHTML = '<tr><td colspan="6" class="empty">เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รัน start.bat</td></tr>'; return; }
+
+  auto = s.auto; $('auto').classList.toggle('on', auto);
+  if (!targetLoaded) { $('target').value = s.target || ''; targetLoaded = true; }
+  renderGames(s.games || []);
+
+  const busy = !!s.queue;
+  $('playSel').disabled = $('playAll').disabled = busy || !s.accounts.length;
+  $('addBtn').disabled = s.login.running;
+  $('cancelBtn').style.display = s.login.running ? '' : 'none';
+  $('accStatus').textContent = busy ? `กำลังเปิดบัญชี ${s.queue} — รอให้แต่ละจอขึ้นก่อนเปิดจอถัดไป` : (s.login.running || s.login.message ? s.login.message : '');
+
+  // บัญชี (ไม่วาดใหม่ขณะกำลังพิมพ์โน้ต)
+  running = {};
+  s.procs.forEach(p => { if (p.account) (running[p.account.userId] ||= []).push(p.pid); });
+  const nRun = s.accounts.filter(a => running[a.userId]).length;
+  $('accCount').textContent = s.accounts.length ? `${s.accounts.length} บัญชี${nRun ? ` · เปิดอยู่ ${nRun}` : ''}` : '';
+  if (!document.activeElement?.classList.contains('note') && !dragRow && !savingOrder) {
+    $('accRows').innerHTML = s.accounts.length ? s.accounts.map(a => `
+      <tr data-id="${a.userId}" ondragstart="dragStart(event)" ondragover="dragOver(event)" ondragend="dragEnd(event)">
+        <td class="grip" title="ลากเพื่อสลับลำดับ" onmousedown="this.parentNode.draggable=true">⋮⋮</td>
+        <td><input type="checkbox" class="chk acc-chk" data-id="${a.userId}" ${selected.has(a.userId) ? 'checked' : ''} onclick="pick(this)"></td>
+        <td class="name"><b>${esc(a.displayName)}</b><small>@${esc(a.username)}</small></td>
+        <td><input type="text" class="note" data-id="${a.userId}" value="${esc(a.note)}" placeholder="—" onchange="saveNote(this)"></td>
+        <td>${running[a.userId]
+              ? `<span class="pill run">● เปิดอยู่</span><small class="pid">PID ${running[a.userId].join(', ')}</small>`
+              : a.valid ? '<span class="pill ok">พร้อม</span>' : '<span class="pill bad">ต้องล็อกอินใหม่</span>'}</td>
+        <td class="num" style="color:var(--dim);font-size:13px">${esc(a.lastLaunch || '—')}</td>
+        <td><div class="acts">
+          ${running[a.userId]
+            ? `<button onclick="focusPid(${running[a.userId][0]})">แสดงจอ</button><button class="danger" onclick="killAcc(${a.userId}, '${esc(a.username)}')">ปิดจอ</button>`
+            : `<button ${busy ? 'disabled' : ''} onclick="play(false,[${a.userId}])">เปิด</button>`}
+          <button onclick="checkAcc(${a.userId})">ตรวจ</button>
+          <button class="danger" onclick="removeAcc(${a.userId}, '${esc(a.username)}')">ลบ</button>
+        </div></td>
+      </tr>`).join('')
+      : '<tr><td colspan="7" class="empty">ยังไม่มีบัญชี — กด "+ เพิ่มบัญชี"</td></tr>';
+  }
+
+  const m = s.mutex || {}, me = $('mutex');
+  if (m.error) { me.className = 'pill bad'; me.textContent = 'Mutex: ' + m.error; me.title = ''; }
+  else if (m.held) { me.className = 'pill ok'; me.textContent = `🛡 กันจอปิดต่อกัน: ทำงาน (ตั้งแต่ ${m.since})`; me.title = 'โปรแกรมถือ ROBLOX_singletonMutex ไว้ จอ Roblox จะไม่ปิดต่อกันเป็นทอดๆ'; }
+  else { me.className = 'pill warn'; me.textContent = '🛡 กันจอปิดต่อกัน: รอ'; me.title = 'มีจอ Roblox เป็นจอหลักอยู่ จะเริ่มทำงานเมื่อจอนั้นปิด (ปิดจอ Roblox ทั้งหมดแล้วเปิดใหม่จะเริ่มทันที)'; }
+
+  // จอที่เปิดอยู่
+  $('procCount').textContent = s.procs.length ? `${s.procs.length} จอ` : '';
+  $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
+    <tr><td class="num">${p.pid}</td>
+    <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
+    <td class="num">${esc(p.memory)}</td><td>${procPill(p)}</td>
+    <td><div class="acts">
+      ${p.event ? `<button onclick="api('/api/close',{pid:${p.pid}})">ปิด Event</button>` : ''}
+      <button onclick="focusPid(${p.pid})">แสดงจอ</button>
+      <button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>
+    </div></td></tr>`).join('')
+    : '<tr><td colspan="5" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
+
+  $('log').textContent = s.log.join('\n') || '—';
+}
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

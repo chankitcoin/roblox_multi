@@ -1,0 +1,11 @@
+# ข้อมูลล็อกอินและค่าส่วนตัว — ห้ามขึ้น git เด็ดขาด
+accounts.json
+accounts.json.tmp
+*.tmp
+settings.json
+trackers.json
+
+# โปรแกรมของ Sysinternals (ไม่อนุญาตให้แจกจ่ายต่อ และโปรแกรมไม่ได้ใช้แล้ว)
+ProcessExplorer/
+
+__pycache__/
