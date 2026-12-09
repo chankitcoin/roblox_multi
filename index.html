@@ -54,6 +54,10 @@
   .game .gs { font-size:11.5px; color:var(--dim); display:block; }
   .game .x { border:0; background:none; color:var(--dim); padding:2px 6px; font-size:15px; line-height:1; }
   .game .x:hover { color:var(--bad); }
+  .afkbar { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 12px; font-size:14px; }
+  .afkbar select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; font:inherit; }
+  .afkbar button { padding:5px 12px; font-size:13px; }
+  .afkinfo { color:var(--dim); font-size:13px; margin-left:auto; }
   .pill.run { background:#4f8cff26; color:#7aa7ff; }
   small.pid { display:block; color:var(--dim); font-size:11.5px; margin-top:2px; }
   .grip { cursor:grab; color:var(--dim); padding-right:0 !important; user-select:none; font-size:16px; letter-spacing:-3px; }
@@ -92,6 +96,15 @@
     <span id="mutex" class="pill" style="padding:5px 12px"></span>
     <div id="auto" class="toggle" onclick="toggleAuto()"><div class="sw"></div><span>ปิด Event อัตโนมัติ</span></div>
   </div>
+  <div class="bar afkbar">
+    <div id="afk" class="toggle" style="margin-left:0" onclick="toggleAfk()"><div class="sw"></div><span>กัน AFK</span></div>
+    <label>ทุก <select id="afkInterval" onchange="setAfk({interval:+this.value})">
+      <option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="18">18</option>
+    </select> นาที</label>
+    <label>ปุ่ม <select id="afkKey" onchange="setAfk({key:this.value})"></select></label>
+    <button onclick="api('/api/afk/run', {}, true); toast('กำลังกันทุกจอ…')">กันตอนนี้</button>
+    <span id="afkInfo" class="afkinfo"></span>
+  </div>
   <table>
     <thead><tr><th>PID</th><th>บัญชี</th><th class="num">หน่วยความจำ</th><th>สถานะ Event</th><th></th></tr></thead>
     <tbody id="rows"><tr><td colspan="5" class="empty">กำลังโหลด…</td></tr></tbody>
@@ -125,6 +138,21 @@ async function api(path, body = {}, quiet = false) {
 
 function toggleAuto() { auto = !auto; $('auto').classList.toggle('on', auto); api('/api/auto', { enabled: auto }); }
 function saveTarget() { const v = $('target').value.trim(); if (v) api('/api/target', { target: v }, true); }
+let afkOn = true;
+function setAfk(body) { api('/api/afk', body, true); }
+function toggleAfk() { afkOn = !afkOn; $('afk').classList.toggle('on', afkOn); setAfk({ enabled: afkOn }); }
+function renderAfk(a) {
+  if (!a) return;
+  afkOn = a.enabled; $('afk').classList.toggle('on', afkOn);
+  if (document.activeElement !== $('afkInterval')) $('afkInterval').value = a.interval;
+  if (!$('afkKey').options.length) $('afkKey').innerHTML = Object.entries(a.keys).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  if (document.activeElement !== $('afkKey')) $('afkKey').value = a.key;
+  const fmt = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  $('afkInfo').textContent = a.running ? 'กำลังสลับจอกดปุ่ม…'
+    : [a.enabled && a.nextIn != null ? `รอบถัดไปใน ${fmt(a.nextIn)}` : (a.enabled ? '' : 'ปิดอยู่'),
+       a.lastRun ? `ล่าสุด ${a.lastRun} (${a.lastCount} จอ)` : ''].filter(Boolean).join(' · ');
+}
+
 let running = {};
 function focusPid(pid) { api('/api/focus', { pid }, true); }
 function killAcc(id, name) {
@@ -258,6 +286,7 @@ async function refresh() {
       : '<tr><td colspan="7" class="empty">ยังไม่มีบัญชี — กด "+ เพิ่มบัญชี"</td></tr>';
   }
 
+  renderAfk(s.afk);
   const m = s.mutex || {}, me = $('mutex');
   if (m.error) { me.className = 'pill bad'; me.textContent = 'Mutex: ' + m.error; me.title = ''; }
   else if (m.held) { me.className = 'pill ok'; me.textContent = `🛡 กันจอปิดต่อกัน: ทำงาน (ตั้งแต่ ${m.since})`; me.title = 'โปรแกรมถือ ROBLOX_singletonMutex ไว้ จอ Roblox จะไม่ปิดต่อกันเป็นทอดๆ'; }

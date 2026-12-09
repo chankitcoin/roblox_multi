@@ -10,6 +10,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import accounts
+import anti_afk
 import handle_closer as hc
 import mutex_guard
 import window_util
@@ -133,7 +134,8 @@ def status():
         return {"auto": state["auto"], "procs": procs, "log": list(state["log"][:30]), "exe": roblox_exe(),
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
                 "queue": state["queue"], "target": load_settings().get("target", ""),
-                "games": load_settings().get("games", []), "mutex": dict(mutex_guard.state)}
+                "games": load_settings().get("games", []), "mutex": dict(mutex_guard.state),
+                "afk": anti_afk.public_state()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -238,6 +240,14 @@ class Handler(BaseHTTPRequestHandler):
                 state["queue"] = f"0/{len(ids)}"
                 threading.Thread(target=run_queue, args=(ids, target), daemon=True).start()
                 return self._json({"ok": True})
+            if self.path == "/api/afk":
+                anti_afk.configure(data.get("enabled"), data.get("interval"), data.get("key"))
+                s = anti_afk.state
+                save_settings({**load_settings(), "antiAfk": {"enabled": s["enabled"], "interval": s["interval"], "key": s["key"]}})
+                return self._json({"ok": True})
+            if self.path == "/api/afk/run":
+                anti_afk.run_now()
+                return self._json({"ok": True})
             if self.path == "/api/focus":
                 pid = int(data["pid"])
                 if pid not in {p["pid"] for p in hc.list_roblox()}:
@@ -259,6 +269,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     mutex_guard.start()
+    anti_afk.start(get_pids=lambda: [p["pid"] for p in hc.list_roblox()],
+                   is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
+                   log=log, settings=load_settings().get("antiAfk"))
     threading.Thread(target=auto_loop, daemon=True).start()
     url = f"http://{HOST}:{PORT}"
     print(f"Roblox Multi กำลังทำงานที่ {url}  (Ctrl+C เพื่อหยุด)")
