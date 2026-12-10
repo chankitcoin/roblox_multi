@@ -3,6 +3,8 @@ import ctypes
 import ctypes.wintypes as wt
 import time
 
+import vdesk
+
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 
 SW_RESTORE = 9
@@ -69,6 +71,22 @@ def main_window(pid):
     return found[0] if found else None
 
 
+def main_windows(pids):
+    """{pid: หน้าต่างหลัก} ของหลายโปรเซสใน EnumWindows รอบเดียว"""
+    want, found = set(pids), {}
+
+    def cb(hwnd, _):
+        p = wt.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value in want and p.value not in found and u32.IsWindowVisible(hwnd) \
+                and u32.GetWindowTextLengthW(hwnd) > 0 and not u32.GetWindow(hwnd, 4):
+            found[p.value] = hwnd
+        return True
+
+    u32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found
+
+
 def _bring_front(hwnd):
     # Windows ไม่ยอมให้โปรแกรมเบื้องหลังแย่งโฟกัส ถ้าโปรแกรมเราเป็นคนส่ง input ล่าสุดจะยอม
     # ใช้การขยับเมาส์ 0 พิกเซล (ไม่ใช้ Alt เพราะปล่อย Alt แล้วหน้าต่างเข้าโหมดเมนู กินปุ่มถัดไป)
@@ -82,6 +100,10 @@ def focus(pid):
     hwnd = main_window(pid)
     if not hwnd:
         raise LookupError(f"ไม่พบหน้าต่างของ PID {pid}")
+    n = vdesk.desktop_of(hwnd)
+    if n and n != vdesk.info().get("current"):
+        vdesk.go(n)  # ไปที่ Desktop ของจอนั้นก่อน
+        time.sleep(0.3)
     if u32.IsIconic(hwnd):
         u32.ShowWindow(hwnd, SW_RESTORE)
     return _bring_front(hwnd)
@@ -123,14 +145,20 @@ def user_idle_seconds():
 
 
 def nudge_windows(pids, scans, on_each=None):
-    """สลับไปทีละจอ กดปุ่ม แล้วกลับไปหน้าต่างเดิม (จอที่ย่ออยู่จะถูกย่อกลับ)"""
+    """สลับไปทีละจอ กดปุ่ม แล้วกลับไปหน้าต่างเดิม (จอที่ย่ออยู่จะถูกย่อกลับ)
+    จอที่อยู่ Virtual Desktop อื่นจะถูกยืมมา Desktop ปัจจุบันชั่วคราว แล้วส่งกลับที่เดิม
+    (ไม่สลับ Desktop ให้หน้าจอกระโดดไปมา)"""
     prev = u32.GetForegroundWindow()
     done = []
     try:
+        vdesk.lock.acquire()
         for pid in pids:
             hwnd = main_window(pid)
             if not hwnd:
                 continue
+            home = vdesk.borrow(hwnd)
+            if home:
+                time.sleep(0.2)
             was_min = bool(u32.IsIconic(hwnd))
             if was_min:
                 u32.ShowWindow(hwnd, SW_RESTORE)
@@ -144,9 +172,11 @@ def nudge_windows(pids, scans, on_each=None):
                 done.append(pid)
             if was_min:
                 u32.ShowWindow(hwnd, SW_MINIMIZE)
+            vdesk.give_back(hwnd, home)
             if on_each:
                 on_each(pid)
     finally:
         if prev and u32.IsWindow(prev):
             _bring_front(prev)
+        vdesk.lock.release()
     return done
