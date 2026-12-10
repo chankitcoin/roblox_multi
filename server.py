@@ -389,6 +389,17 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/account/add":
                 accounts.start_login(log)
                 return self._json({"ok": True})
+            if self.path == "/api/account/relogin":
+                # บัญชีที่ต้องล็อกอินใหม่: เปิดหน้าล็อกอิน พอสำเร็จแล้วเปิดเกมให้เลย (ถ้าส่งลิงก์เกมมา)
+                uid = int(data["userId"])
+                target = (data.get("target") or "").strip()
+
+                def after(_uid):
+                    if target and not state["queue"]:
+                        state["queue"] = "0/1"
+                        run_queue([uid], target)
+                accounts.start_login(log, uid, after)
+                return self._json({"ok": True})
             if self.path == "/api/account/cancel":
                 accounts.cancel_login()
                 return self._json({"ok": True})

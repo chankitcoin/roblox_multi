@@ -321,6 +321,10 @@ function play(onlySelected, ids) {
   });
 }
 
+function relogin(id, name) {
+  toast(`ล็อกอินด้วยบัญชี @${name} ในหน้าต่างที่เปิดขึ้น`);
+  api('/api/account/relogin', { userId: id, target: $('target').value.trim() }, true);
+}
 function removeAcc(id, name) { if (confirm(`ลบบัญชี ${name} ออกจากรายการ?`)) api('/api/account/remove', { userId: id }); }
 async function checkAcc(id) { const j = await api('/api/account/check', { userId: id }, true); if (!j.error) toast(j.valid ? 'ใช้งานได้' : 'เซสชันหมดอายุ'); }
 function saveNote(el) { api('/api/account/note', { userId: +el.dataset.id, note: el.value }, true); }
@@ -384,7 +388,9 @@ async function doRefresh() {
         <td><div class="acts">
           ${running[a.userId]
             ? `<button onclick="focusPid(${running[a.userId][0]})">แสดงจอ</button><button class="danger" onclick="killAcc(${a.userId}, '${esc(a.username)}')">ปิดจอ</button>`
-            : `<button ${busy ? 'disabled' : ''} onclick="play(false,[${a.userId}])">เปิด</button>`}
+            : a.valid
+              ? `<button ${busy ? 'disabled' : ''} onclick="play(false,[${a.userId}])">เปิด</button>`
+              : `<button class="primary" ${s.login.running ? 'disabled' : ''} onclick="relogin(${a.userId}, '${esc(a.username)}')" title="เปิดหน้าล็อกอิน พอล็อกอินสำเร็จจะเปิดเกมให้เลย">ล็อกอินใหม่</button>`}
           <button onclick="checkAcc(${a.userId})">ตรวจ</button>
           <button class="danger" onclick="removeAcc(${a.userId}, '${esc(a.username)}')">ลบ</button>
         </div></td>

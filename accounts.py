@@ -113,18 +113,17 @@ def update_account(user_id, **fields):
 
 
 def _upsert(cookie, user):
+    """บันทึกบัญชี — ถ้ามีอยู่แล้ว (ล็อกอินใหม่) อัปเดตที่เดิม ลำดับจอ โน้ต และกลุ่มไม่เปลี่ยน"""
     with _lock:
-        accs = [a for a in _load() if a["userId"] != user["id"]]
-        accs.append({
-            "userId": user["id"],
-            "username": user["name"],
-            "displayName": user.get("displayName") or user["name"],
-            "note": "",
-            "added": time.strftime("%Y-%m-%d %H:%M"),
-            "lastLaunch": None,
-            "valid": True,
-            "cookie": _enc(cookie),
-        })
+        accs = _load()
+        fresh = {"username": user["name"], "displayName": user.get("displayName") or user["name"],
+                 "valid": True, "cookie": _enc(cookie)}
+        old = next((a for a in accs if a["userId"] == user["id"]), None)
+        if old:
+            old.update(fresh)
+        else:
+            accs.append({"userId": user["id"], "note": "", "added": time.strftime("%Y-%m-%d %H:%M"),
+                         "lastLaunch": None, **fresh})
         _save(accs)
 
 
@@ -373,7 +372,7 @@ def _read_cookie(port):
     return None
 
 
-def _login_worker(on_log):
+def _login_worker(on_log, expect=None, on_done=None):
     """เปิด Chrome แบบปกติ (ไม่ถูกควบคุมอัตโนมัติ) ให้ผู้ใช้ล็อกอินเอง
     ระหว่างล็อกอินโปรแกรมแค่ดู URL ของแท็บผ่าน /json/list โดยไม่เกาะหน้าเว็บ
     พอหน้าเว็บพ้นหน้าล็อกอินแล้ว จึงต่อเข้าไปอ่าน cookie ครั้งเดียว แล้วปิดหน้าต่าง"""
@@ -391,7 +390,8 @@ def _login_worker(on_log):
                              "https://www.roblox.com/login"])
     cookie, closed = None, False
     try:
-        login_state["message"] = "รอล็อกอินในหน้าต่างที่เปิดขึ้น…"
+        login_state["message"] = (f"รอล็อกอินด้วยบัญชี @{expect['username']} ในหน้าต่างที่เปิดขึ้น…" if expect
+                                  else "รอล็อกอินในหน้าต่างที่เปิดขึ้น…")
         deadline = time.time() + 600
         seen_tab = False
         last_tried = None
@@ -435,15 +435,22 @@ def _login_worker(on_log):
             login_state["running"] = False
     try:
         if not cookie:
-            login_state["message"] = "ยกเลิกการเพิ่มบัญชีแล้ว" if closed else "หมดเวลา 10 นาที — ไม่ได้บันทึกบัญชี"
+            login_state["message"] = "ยกเลิกการล็อกอินแล้ว" if closed else "หมดเวลา 10 นาที — ไม่ได้บันทึกบัญชี"
             return
         user = whoami(cookie)
         if not user:
             login_state["message"] = "ล็อกอินแล้วแต่ตรวจสอบบัญชีไม่ผ่าน"
             return
+        if expect and user["id"] != expect["userId"]:
+            login_state["message"] = (f"ล็อกอินเป็น @{user['name']} ไม่ใช่ @{expect['username']} — ไม่ได้บันทึก "
+                                      f"ลองใหม่แล้วล็อกอินด้วยบัญชี @{expect['username']}")
+            return
         _upsert(cookie, user)
-        login_state["message"] = f"บันทึกบัญชี {user['name']} แล้ว"
-        on_log(f"เพิ่มบัญชี {user['name']}")
+        login_state["message"] = f"{'ล็อกอินใหม่' if expect else 'บันทึกบัญชี'} {user['name']} แล้ว"
+        on_log(f"{'ล็อกอินใหม่' if expect else 'เพิ่มบัญชี'} {user['name']}")
+        if on_done:
+            login_state["running"] = False
+            on_done(user["id"])
     except Exception as ex:
         login_state["message"] = f"ผิดพลาด: {ex}"
     finally:
@@ -454,8 +461,15 @@ def cancel_login():
     login_state["cancel"] = True
 
 
-def start_login(on_log=print):
+def start_login(on_log=print, user_id=None, on_done=None):
+    """เปิดหน้าต่างล็อกอิน — ถ้าให้ user_id มา เป็นการล็อกอินใหม่ให้บัญชีเดิม (ต้องล็อกอินเป็นบัญชีนั้นเท่านั้น)"""
     if login_state["running"]:
         raise RuntimeError("มีหน้าต่างล็อกอินเปิดอยู่แล้ว")
-    login_state.update(running=True, cancel=False, message="กำลังเปิดหน้าต่างล็อกอิน…")
-    threading.Thread(target=_login_worker, args=(on_log,), daemon=True).start()
+    expect = None
+    if user_id is not None:
+        with _lock:
+            a = _get(user_id)
+        expect = {"userId": a["userId"], "username": a["username"]}
+    login_state.update(running=True, cancel=False, message=(
+        f"ล็อกอินด้วยบัญชี @{expect['username']} ในหน้าต่างที่เปิดขึ้น…" if expect else "กำลังเปิดหน้าต่างล็อกอิน…"))
+    threading.Thread(target=_login_worker, args=(on_log, expect, on_done), daemon=True).start()
