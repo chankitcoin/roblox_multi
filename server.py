@@ -15,7 +15,6 @@ import accounts
 import anti_afk
 import handle_closer as hc
 import mutex_guard
-import vdesk
 import window_util
 
 HOST, PORT = "127.0.0.1", 8787
@@ -110,95 +109,12 @@ def label_windows():
                 pass
 
 
-def desk_settings():
-    """{"enabled": จัดอัตโนมัติไหม, "map": {userId: เลข Desktop}}"""
-    d = load_settings().get("desktops") or {}
-    return {"enabled": bool(d.get("enabled", True)), "map": {int(k): int(v) for k, v in (d.get("map") or {}).items() if int(v) > 0}}
-
-
-def save_desk(enabled=None, assign=None):
-    """assign = {userId: เลข Desktop (0 = ไม่กำหนด)}"""
-    s = load_settings()
-    d = desk_settings()
-    if enabled is not None:
-        d["enabled"] = bool(enabled)
-    for uid, n in (assign or {}).items():
-        if n:
-            d["map"][int(uid)] = int(n)
-        else:
-            d["map"].pop(int(uid), None)
-    save_settings({**s, "desktops": {"enabled": d["enabled"], "map": {str(k): v for k, v in d["map"].items()}}})
-
-
-_desk_warned = set()
-desk_cache = {}  # {pid: เลข Desktop ที่จออยู่} อัปเดตทุกรอบของ auto_loop ให้หน้าเว็บอ่าน
-
-
-def scan_desktops(pids):
-    """{pid: (hwnd, เลข Desktop)} ของจอที่หน้าต่างขึ้นแล้ว"""
-    wins = window_util.main_windows(pids)
-    desks = vdesk.desktops_of(wins.values()) if not vdesk.ERROR else {}
-    global desk_cache
-    found = {pid: (h, desks.get(h)) for pid, h in wins.items()}
-    desk_cache = {pid: d for pid, (_, d) in found.items()}  # แทนทั้งก้อน หน้าเว็บจะไม่เห็นค่าว่างระหว่างอัปเดต
-    return found
-
-
-def arrange_desktops(force=False):
-    """ย้ายจอที่อยู่ผิด Desktop ไป Desktop ที่กำหนดไว้ให้บัญชีนั้น คืนจำนวนจอที่ย้าย"""
-    d = desk_settings()
-    if vdesk.ERROR:
-        return 0
-    if not vdesk.lock.acquire(blocking=False):
-        return 0  # กัน AFK กำลังยืมจอไปกดปุ่ม รอรอบหน้า
-    moved = 0
-    try:
-        pids = [p["pid"] for p in hc.list_roblox()]
-        found = scan_desktops(pids)
-        if not (d["enabled"] or force) or not d["map"]:
-            return 0
-        slots = account_slots()
-        for pid, (hwnd, cur) in found.items():
-            acc = account_for_pid(pid)
-            want = d["map"].get(acc["userId"]) if acc else None
-            if not want or cur is None or cur == want:
-                continue
-            try:
-                vdesk.move(hwnd, want)
-                desk_cache[pid] = want
-                moved += 1
-                _desk_warned.discard(pid)
-                log(f"จอ #{slots.get(acc['userId'], '?')} {acc['username']}: ย้ายไป Desktop {want}")
-            except Exception as ex:
-                if pid not in _desk_warned:
-                    _desk_warned.add(pid)
-                    log(f"จอ #{slots.get(acc['userId'], '?')} {acc['username']}: ย้ายไป Desktop {want} ไม่ได้ ({ex})")
-    finally:
-        vdesk.lock.release()
-    return moved
-
-
-def capture_desktops():
-    """จำ Desktop ที่แต่ละจอ (ที่รู้บัญชี) อยู่ตอนนี้ เป็นค่าที่กำหนดของบัญชีนั้น"""
-    assign = {}
-    for pid, (_, n) in scan_desktops([p["pid"] for p in hc.list_roblox()]).items():
-        acc = account_for_pid(pid)
-        if acc and n:
-            assign[acc["userId"]] = n
-    save_desk(assign=assign)
-    return len(assign)
-
-
 def auto_loop():
     while True:
         try:
             label_windows()
         except Exception:
             pass
-        try:
-            arrange_desktops()
-        except Exception as ex:
-            log(f"จัด Desktop: {ex}")
         if state["auto"]:
             try:
                 alive = {p["pid"] for p in hc.list_roblox()}
@@ -362,7 +278,6 @@ def status():
         acc = account_for_pid(p["pid"])
         p["account"] = {"userId": acc["userId"], "username": acc["username"], "displayName": acc["displayName"], "note": acc["note"]} if acc else None
         p["slot"] = slots.get(acc["userId"]) if acc else None
-        p["desktop"] = desk_cache.get(p["pid"])
         procs.append(p)
     procs.sort(key=lambda p: (p["slot"] is None, p["slot"] or 0))  # เรียงตามลำดับจอ จอที่ไม่รู้บัญชีไปท้าย
     with lock:
@@ -370,8 +285,7 @@ def status():
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": dict(mutex_guard.state),
-                "afk": anti_afk.public_state(),
-                "desktops": {**desk_settings(), **vdesk.info()}}
+                "afk": anti_afk.public_state()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -488,28 +402,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if self.path == "/api/afk/run":
                 anti_afk.run_now()
-                return self._json({"ok": True})
-            if self.path == "/api/desktop/set":
-                n = int(data.get("desktop") or 0)
-                if not 0 <= n <= 20:
-                    return self._json({"error": "เลข Desktop ต้องอยู่ระหว่าง 1-20"}, 400)
-                ids = [int(x) for x in data.get("userIds", [])]
-                save_desk(assign={uid: n for uid in ids})
-                return self._json({"ok": True, "moved": arrange_desktops()})
-            if self.path == "/api/desktop/auto":
-                save_desk(enabled=bool(data.get("enabled")))
-                log("จัดจอเข้า Desktop อัตโนมัติ: " + ("เปิด" if data.get("enabled") else "ปิด"))
-                return self._json({"ok": True, "moved": arrange_desktops()})
-            if self.path == "/api/desktop/apply":
-                moved = arrange_desktops(force=True)
-                log(f"จัดจอเข้า Desktop: ย้าย {moved} จอ")
-                return self._json({"ok": True, "moved": moved})
-            if self.path == "/api/desktop/capture":
-                n = capture_desktops()
-                log(f"จำ Desktop ปัจจุบันของ {n} บัญชีแล้ว")
-                return self._json({"ok": True, "count": n})
-            if self.path == "/api/desktop/go":
-                vdesk.go(int(data["desktop"]))
                 return self._json({"ok": True})
             if self.path == "/api/focus":
                 pid = int(data["pid"])
