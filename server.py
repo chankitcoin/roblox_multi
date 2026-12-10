@@ -414,8 +414,8 @@ class Handler(BaseHTTPRequestHandler):
                 accounts.update_account(int(data["userId"]), note=str(data.get("note", ""))[:60])
                 return self._json({"ok": True})
             if self.path == "/api/account/check":
-                ok = accounts.check_account(int(data["userId"]))
-                return self._json({"ok": True, "valid": ok})
+                st = accounts.check_account(int(data["userId"]))
+                return self._json({"ok": True, "valid": st == "ok", "status": st})
             if self.path == "/api/target":
                 accounts.parse_target(data.get("target"))  # ตรวจรูปแบบ
                 save_settings({**load_settings(), "target": data["target"].strip()})

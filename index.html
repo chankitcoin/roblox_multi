@@ -326,7 +326,7 @@ function relogin(id, name) {
   api('/api/account/relogin', { userId: id, target: $('target').value.trim() }, true);
 }
 function removeAcc(id, name) { if (confirm(`ลบบัญชี ${name} ออกจากรายการ?`)) api('/api/account/remove', { userId: id }); }
-async function checkAcc(id) { const j = await api('/api/account/check', { userId: id }, true); if (!j.error) toast(j.valid ? 'ใช้งานได้' : 'เซสชันหมดอายุ'); }
+async function checkAcc(id) { const j = await api('/api/account/check', { userId: id }, true); if (!j.error) toast(j.valid ? 'ใช้งานได้' : j.status === 'moderated' ? 'บัญชีโดน Roblox ลงโทษ (แบนหรือคำเตือน)' : 'เซสชันหมดอายุ ต้องล็อกอินใหม่'); }
 function saveNote(el) { api('/api/account/note', { userId: +el.dataset.id, note: el.value }, true); }
 
 function procPill(p) {
@@ -383,14 +383,16 @@ async function doRefresh() {
         <td>${groupCell(a.userId)}</td>
         <td>${running[a.userId]
               ? `<span class="pill run">● เปิดอยู่</span><small class="pid">PID ${running[a.userId].join(', ')}</small>`
-              : a.valid ? '<span class="pill ok">พร้อม</span>' : '<span class="pill bad">ต้องล็อกอินใหม่</span>'}</td>
+              : a.valid ? '<span class="pill ok">พร้อม</span>'
+              : a.moderated ? '<span class="pill bad" title="Roblox ลงโทษบัญชีนี้ (แบนหรือคำเตือน) กด ดูบัญชี เพื่ออ่านรายละเอียด ถ้าเป็นคำเตือนให้กดยอมรับในหน้านั้น">โดนแบน/เตือน</span>'
+              : '<span class="pill bad">ต้องล็อกอินใหม่</span>'}</td>
         <td class="num" style="color:var(--dim);font-size:13px">${esc(a.lastLaunch || '—')}</td>
         <td><div class="acts">
           ${running[a.userId]
             ? `<button onclick="focusPid(${running[a.userId][0]})">แสดงจอ</button><button class="danger" onclick="killAcc(${a.userId}, '${esc(a.username)}')">ปิดจอ</button>`
             : a.valid
               ? `<button ${busy ? 'disabled' : ''} onclick="play(false,[${a.userId}])">เปิด</button>`
-              : `<button class="primary" ${s.login.running ? 'disabled' : ''} onclick="relogin(${a.userId}, '${esc(a.username)}')" title="เปิดหน้าล็อกอิน พอล็อกอินสำเร็จจะเปิดเกมให้เลย">ล็อกอินใหม่</button>`}
+              : `<button class="primary" ${s.login.running ? 'disabled' : ''} onclick="relogin(${a.userId}, '${esc(a.username)}')" title="${a.moderated ? 'ล็อกอินเพื่อดูรายละเอียดการลงโทษ ถ้าเป็นคำเตือนกดยอมรับแล้วโปรแกรมจะบันทึกให้เอง' : 'เปิดหน้าล็อกอิน พอล็อกอินสำเร็จจะเปิดเกมให้เลย'}">${a.moderated ? 'ดูบัญชี' : 'ล็อกอินใหม่'}</button>`}
           <button onclick="checkAcc(${a.userId})">ตรวจ</button>
           <button class="danger" onclick="removeAcc(${a.userId}, '${esc(a.username)}')">ลบ</button>
         </div></td>

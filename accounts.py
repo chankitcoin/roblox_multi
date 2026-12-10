@@ -108,7 +108,7 @@ def update_account(user_id, **fields):
         accs = _load()
         for a in accs:
             if a["userId"] == user_id:
-                a.update({k: v for k, v in fields.items() if k in ("note", "lastLaunch", "valid")})
+                a.update({k: v for k, v in fields.items() if k in ("note", "lastLaunch", "valid", "moderated")})
         _save(accs)
 
 
@@ -117,7 +117,7 @@ def _upsert(cookie, user):
     with _lock:
         accs = _load()
         fresh = {"username": user["name"], "displayName": user.get("displayName") or user["name"],
-                 "valid": True, "cookie": _enc(cookie)}
+                 "valid": True, "moderated": False, "cookie": _enc(cookie)}
         old = next((a for a in accs if a["userId"] == user["id"]), None)
         if old:
             old.update(fresh)
@@ -143,11 +143,25 @@ def _req(url, cookie, method="GET", headers=None, body=None):
         return e.code, dict(e.headers), e.read()
 
 
-def whoami(cookie):
+def session_status(cookie):
+    """("ok", user) | ("moderated", None) = Roblox ลงโทษบัญชี (แบน/คำเตือนที่ยังไม่กดยอมรับ)
+    | ("expired", None) = ต้องล็อกอินใหม่ | ("error", HTTP code)"""
     code, _, body = _req("https://users.roblox.com/v1/users/authenticated", cookie)
-    if code != 200:
-        return None
-    return json.loads(body)
+    if code == 200:
+        return "ok", json.loads(body)
+    if code == 403 and b"moderated" in body.lower():
+        return "moderated", None
+    if code == 401:
+        return "expired", None
+    return "error", code
+
+
+def whoami(cookie):
+    st, user = session_status(cookie)
+    return user if st == "ok" else None
+
+
+MODERATED_MSG = "บัญชีโดน Roblox ลงโทษ (แบนหรือคำเตือน) — กด \"ดูบัญชี\" เพื่อดูรายละเอียด ถ้าเป็นคำเตือนให้กดยอมรับในหน้านั้น"
 
 
 def _auth_ticket(cookie):
@@ -252,8 +266,13 @@ def launch(user_id, target):
     place_id, link_code = parse_target(target, cookie)
     try:
         ticket = _auth_ticket(cookie)
-    except PermissionError:
-        update_account(user_id, valid=False)
+    except Exception:
+        st, _ = session_status(cookie)
+        if st == "moderated":
+            update_account(user_id, valid=False, moderated=True)
+            raise PermissionError(MODERATED_MSG)
+        if st == "expired":
+            update_account(user_id, valid=False, moderated=False)
         raise
     btid = str(int(time.time() * 1000)) + str(user_id)[-4:]
     if link_code:
@@ -270,7 +289,7 @@ def launch(user_id, target):
            "+robloxLocale:th_th+gameLocale:th_th+channel:+LaunchExp:InApp")
     _remember_tracker(btid, user_id)
     os.startfile(uri)
-    update_account(user_id, lastLaunch=time.strftime("%Y-%m-%d %H:%M"), valid=True)
+    update_account(user_id, lastLaunch=time.strftime("%Y-%m-%d %H:%M"), valid=True, moderated=False)
     return acc["username"]
 
 
@@ -313,9 +332,11 @@ def account_for_cmdline(cmd):
 def check_account(user_id):
     with _lock:
         cookie = _dec(_get(user_id)["cookie"])
-    ok = whoami(cookie) is not None
-    update_account(user_id, valid=ok)
-    return ok
+    st, _ = session_status(cookie)
+    if st == "error":
+        raise RuntimeError("ตรวจไม่ได้ตอนนี้ ลองใหม่ภายหลัง")
+    update_account(user_id, valid=st == "ok", moderated=st == "moderated")
+    return st
 
 
 # ---------------- login capture ----------------
@@ -395,6 +416,8 @@ def _login_worker(on_log, expect=None, on_done=None):
         deadline = time.time() + 600
         seen_tab = False
         last_tried = None
+        user = None
+        moderated = False
         while time.time() < deadline:
             time.sleep(1.5)
             if login_state.get("cancel") or proc.poll() is not None:
@@ -414,12 +437,27 @@ def _login_worker(on_log, expect=None, on_done=None):
                 continue
             seen_tab = True
             urls = tuple(sorted(t.get("url", "") for t in tabs))
-            if urls != last_tried and any(_logged_in_url(u) for u in urls):
+            # บัญชีที่โดนลงโทษ: เปิดหน้าต่างค้างไว้ให้อ่าน/กดยอมรับ แล้วเช็คซ้ำเรื่อยๆ จนผ่าน
+            if moderated or (urls != last_tried and any(_logged_in_url(u) for u in urls)):
                 last_tried = urls
-                login_state["message"] = "ล็อกอินแล้ว กำลังบันทึก…"
+                if not moderated:
+                    login_state["message"] = "ล็อกอินแล้ว กำลังบันทึก…"
                 cookie = _read_cookie(port)
-                if cookie:
+                if not cookie:
+                    continue
+                st, user = session_status(cookie)
+                if st == "ok":
                     break
+                if st == "moderated":
+                    if not moderated:
+                        on_log(f"{expect['username'] if expect else 'บัญชีนี้'}: โดน Roblox ลงโทษ — รอให้กดยอมรับในหน้าต่าง")
+                    moderated = True
+                    login_state["message"] = ("บัญชีนี้โดน Roblox ลงโทษ — อ่านรายละเอียดในหน้าต่างที่เปิดอยู่ "
+                                              "ถ้าเป็นคำเตือนให้ติ๊กยอมรับแล้วกด Reactivate (โปรแกรมจะบันทึกให้เอง) "
+                                              "ถ้าโดนแบนหลายวัน ปิดหน้าต่างได้เลย")
+                    time.sleep(1.5)
+                    continue
+                login_state["message"] = "ล็อกอินแล้วแต่ตรวจสอบบัญชีไม่ผ่าน — ลองล็อกอินอีกครั้งในหน้าต่างเดิม"
     except Exception as ex:
         login_state["message"] = f"ผิดพลาด: {ex}"
         return
@@ -431,15 +469,16 @@ def _login_worker(on_log, expect=None, on_done=None):
             pass
         time.sleep(0.5)
         shutil.rmtree(profile, ignore_errors=True)
-        if not cookie:
+        if not user:
             login_state["running"] = False
     try:
-        if not cookie:
-            login_state["message"] = "ยกเลิกการล็อกอินแล้ว" if closed else "หมดเวลา 10 นาที — ไม่ได้บันทึกบัญชี"
-            return
-        user = whoami(cookie)
         if not user:
-            login_state["message"] = "ล็อกอินแล้วแต่ตรวจสอบบัญชีไม่ผ่าน"
+            if moderated:
+                if expect:
+                    update_account(expect["userId"], valid=False, moderated=True)
+                login_state["message"] = "บัญชีโดน Roblox ลงโทษอยู่ — ยังใช้เปิดเกมไม่ได้ ไม่ได้บันทึก"
+            else:
+                login_state["message"] = "ยกเลิกการล็อกอินแล้ว" if closed else "หมดเวลา 10 นาที — ไม่ได้บันทึกบัญชี"
             return
         if expect and user["id"] != expect["userId"]:
             login_state["message"] = (f"ล็อกอินเป็น @{user['name']} ไม่ใช่ @{expect['username']} — ไม่ได้บันทึก "
