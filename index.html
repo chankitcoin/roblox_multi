@@ -274,7 +274,13 @@ function playGroup(ev, id) {
   ev.stopPropagation();
   const g = groups.find(g => g.id === id);
   if (!g || !g.userIds.length) { toast('กลุ่มนี้ยังไม่มีบัญชี'); return; }
-  play(false, g.userIds);
+  if (!$('target').value.trim()) { toast('ใส่ลิงก์เกมหรือ Place ID ก่อน'); $('target').focus(); return; }
+  // ไม่เปิดซ้ำบัญชีที่มีจอเปิดอยู่แล้ว (เปิดซ้ำ Roblox จะเตะจอเดิมออก)
+  const todo = g.userIds.filter(id => !running[id]), open = g.userIds.length - todo.length;
+  if (!todo.length) { toast(`ทุกบัญชีในกลุ่ม ${g.name} เปิดอยู่แล้ว`); return; }
+  const game = document.querySelector('.game.active .gn')?.textContent || $('target').value.trim();
+  if (!confirm(`เปิดเกมทั้งกลุ่ม "${g.name}" ${todo.length} บัญชี?\n\nเกม: ${game}${open ? `\nข้าม ${open} บัญชีที่เปิดอยู่แล้ว` : ''}`)) return;
+  play(false, todo);
 }
 async function groupWindows(ev, id, show) {
   ev.stopPropagation();
