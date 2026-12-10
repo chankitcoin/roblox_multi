@@ -82,6 +82,7 @@
     <button id="playAll" onclick="play(false)">เปิดทุกบัญชี</button>
     <button id="addBtn" onclick="api('/api/account/add')">+ เพิ่มบัญชี</button>
     <button id="cancelBtn" class="danger" style="display:none" onclick="api('/api/account/cancel', {}, true)">ยกเลิกล็อกอิน</button>
+    <div id="minimize" class="toggle" onclick="toggleMinimize()" title="เมื่อจอเกมเปิดสำเร็จ พับจอลงก่อนเปิดจอถัดไป"><div class="sw"></div><span>พับจอหลังเปิด</span></div>
   </div>
   <div class="games" id="games"></div>
   <p class="status" id="accStatus"></p>
@@ -140,6 +141,8 @@ async function api(path, body = {}, quiet = false) {
 
 function toggleAuto() { auto = !auto; $('auto').classList.toggle('on', auto); api('/api/auto', { enabled: auto }); }
 function saveTarget() { const v = $('target').value.trim(); if (v) api('/api/target', { target: v }, true); }
+let minimizeOn = true;
+function toggleMinimize() { minimizeOn = !minimizeOn; $('minimize').classList.toggle('on', minimizeOn); api('/api/minimize', { enabled: minimizeOn }, true); }
 let afkOn = true;
 function setAfk(body) { api('/api/afk', body, true); }
 function toggleAfk() { afkOn = !afkOn; $('afk').classList.toggle('on', afkOn); setAfk({ enabled: afkOn }); }
@@ -293,6 +296,7 @@ async function refresh() {
   }
 
   renderAfk(s.afk);
+  minimizeOn = s.minimize !== false; $('minimize').classList.toggle('on', minimizeOn);
   const m = s.mutex || {}, me = $('mutex');
   if (m.error) { me.className = 'pill bad'; me.textContent = 'Mutex: ' + m.error; me.title = ''; }
   else if (m.held) { me.className = 'pill ok'; me.textContent = `🛡 กันจอปิดต่อกัน: ทำงาน (ตั้งแต่ ${m.since})`; me.title = 'โปรแกรมถือ ROBLOX_singletonMutex ไว้ จอ Roblox จะไม่ปิดต่อกันเป็นทอดๆ'; }

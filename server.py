@@ -196,6 +196,20 @@ def update_blocker():
     return None
 
 
+def minimize_launched(name, pids):
+    """พับจอที่เพิ่งเปิดสำเร็จลง (ถ้าเปิดตัวเลือกไว้) ก่อนไปเปิดจอถัดไป"""
+    if not load_settings().get("minimizeOnLaunch", True):
+        return
+    for pid in pids:
+        try:
+            if window_util.minimize_when_ready(pid):
+                log(f"{name}: พับจอแล้ว (PID {pid})")
+            else:
+                log(f"{name}: ไม่เห็นหน้าต่างของ PID {pid} จึงไม่ได้พับจอ")
+        except Exception as ex:
+            log(f"{name}: พับจอไม่ได้ ({ex})")
+
+
 def launch_one(user_id, target, wait=True, force=False):
     """เปิดบัญชีเดียว แล้วรอจนจอใหม่ขึ้นและปิด Event ได้ ก่อนเปิดจอถัดไป"""
     if not force:
@@ -226,6 +240,7 @@ def launch_one(user_id, target, wait=True, force=False):
         if not new and len(still_unknown) == 1 and time.time() - start > 15:
             remember_pid(still_unknown[0], user_id)
             log(f"{name}: เกมเปิดในจอ Roblox ที่เปิดค้างไว้ (PID {still_unknown[0]}) — ผูกจอนี้กับบัญชีแล้ว")
+            minimize_launched(name, still_unknown[:1])
             return
         for pid in new:
             if pid not in done_pids:
@@ -235,6 +250,7 @@ def launch_one(user_id, target, wait=True, force=False):
                     pass
         if new and new <= done_pids:
             log(f"{name}: เปิดแล้ว (PID {', '.join(map(str, new))})")
+            minimize_launched(name, sorted(new))
             return
     log(f"{name}: ไม่เห็นจอใหม่ภายใน 60 วินาที")
 
@@ -285,7 +301,7 @@ def status():
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": dict(mutex_guard.state),
-                "afk": anti_afk.public_state()}
+                "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -394,6 +410,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": msg, "updatePending": True}, 409)
                 state["queue"] = f"0/{len(ids)}"
                 threading.Thread(target=run_queue, args=(ids, target, force), daemon=True).start()
+                return self._json({"ok": True})
+            if self.path == "/api/minimize":
+                save_settings({**load_settings(), "minimizeOnLaunch": bool(data.get("enabled"))})
+                log("พับจอหลังเปิดเกม: " + ("เปิด" if data.get("enabled") else "ปิด"))
                 return self._json({"ok": True})
             if self.path == "/api/afk":
                 anti_afk.configure(data.get("enabled"), data.get("interval"), data.get("key"))

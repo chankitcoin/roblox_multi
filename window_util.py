@@ -69,6 +69,21 @@ def main_window(pid):
     return found[0] if found else None
 
 
+def minimize_when_ready(pid, timeout=40, settle=2.0):
+    """รอจนหน้าต่างของ pid ขึ้น แล้วพับลง (คืน True ถ้าพับได้)"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        hwnd = main_window(pid)
+        if hwnd:
+            time.sleep(settle)  # ให้ Roblox สร้างหน้าต่างเสร็จก่อน
+            hwnd = main_window(pid) or hwnd
+            if not u32.IsIconic(hwnd):
+                u32.ShowWindow(hwnd, SW_MINIMIZE)
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def _bring_front(hwnd):
     # Windows ไม่ยอมให้โปรแกรมเบื้องหลังแย่งโฟกัส ถ้าโปรแกรมเราเป็นคนส่ง input ล่าสุดจะยอม
     # ใช้การขยับเมาส์ 0 พิกเซล (ไม่ใช้ Alt เพราะปล่อย Alt แล้วหน้าต่างเข้าโหมดเมนู กินปุ่มถัดไป)
