@@ -118,6 +118,22 @@ def focus(pid):
     return _bring_front(hwnd)
 
 
+def show_many(pids, show=True):
+    """แสดง (คืนจอที่พับไว้และดึงขึ้นหน้า) หรือพับหลายจอพร้อมกัน — คืนจำนวนจอที่ทำได้"""
+    wins = main_windows(pids)
+    for pid in pids:
+        hwnd = wins.get(pid)
+        if not hwnd:
+            continue
+        if show:
+            if u32.IsIconic(hwnd):
+                u32.ShowWindow(hwnd, SW_RESTORE)
+            _bring_front(hwnd)
+        elif not u32.IsIconic(hwnd):
+            u32.ShowWindow(hwnd, SW_MINIMIZE)
+    return len(wins)
+
+
 u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 u32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPCWSTR, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
 WM_SETTEXT = 0x000C

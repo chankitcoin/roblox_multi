@@ -276,6 +276,11 @@ function playGroup(ev, id) {
   if (!g || !g.userIds.length) { toast('กลุ่มนี้ยังไม่มีบัญชี'); return; }
   play(false, g.userIds);
 }
+async function groupWindows(ev, id, show) {
+  ev.stopPropagation();
+  const j = await api('/api/group/windows', { id, show }, true);
+  if (j.ok) toast(`${show ? 'แสดง' : 'พับ'}จอแล้ว ${j.count} จอ`);
+}
 function setGroupFilter(id) { groupFilter = id; selected.clear(); $('chkAll').checked = false; groupsJson = ''; refresh(); }
 function addToGroup(el) {
   const uid = +el.dataset.id, v = el.value; el.value = '';
@@ -301,7 +306,9 @@ function renderGroups(total) {
   $('groups').innerHTML = `<span class="gtab all ${groupFilter === null ? 'active' : ''}" onclick="setGroupFilter(null)">ทั้งหมด <span class="n">${total}</span></span>`
     + groups.map(g => `<span class="gtab ${groupFilter === g.id ? 'active' : ''}" onclick="setGroupFilter(${g.id})" ondblclick="renameGroup(event, ${g.id})" title="คลิกเพื่อดูเฉพาะกลุ่มนี้ · ดับเบิลคลิกเพื่อเปลี่ยนชื่อ">
         ${esc(g.name)} <span class="n">${g.userIds.length}</span>
-        <button onclick="playGroup(event, ${g.id})" title="เปิดทุกบัญชีในกลุ่มนี้">▶</button>
+        <button onclick="playGroup(event, ${g.id})" title="เปิดเกมทุกบัญชีในกลุ่มนี้">▶</button>
+        <button onclick="groupWindows(event, ${g.id}, true)" title="แสดงจอทั้งกลุ่ม (คืนจอที่พับไว้ขึ้นมา)">🗖</button>
+        <button onclick="groupWindows(event, ${g.id}, false)" title="พับจอทั้งกลุ่ม">🗕</button>
         <button onclick="renameGroup(event, ${g.id})" title="เปลี่ยนชื่อ">✎</button>
         <button class="x" onclick="removeGroup(event, ${g.id})" title="ลบกลุ่ม">×</button></span>`).join('')
     + `<button onclick="createGroup()" title="สร้างกลุ่มใหม่ (ถ้าเลือกบัญชีไว้ จะใส่เข้ากลุ่มด้วย)">+ สร้างกลุ่ม</button>`;

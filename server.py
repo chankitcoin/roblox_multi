@@ -478,6 +478,22 @@ class Handler(BaseHTTPRequestHandler):
                 name = edit_groups(member)
                 log(f"{'เพิ่ม' if add else 'ถอน'} {len(uids)} บัญชี {'เข้า' if add else 'ออกจาก'}กลุ่ม {name}")
                 return self._json({"ok": True})
+            if self.path == "/api/group/windows":
+                # แสดงจอทั้งกลุ่ม (show=true) หรือพับจอทั้งกลุ่ม (show=false)
+                g = find_group(list_groups(), int(data["id"]))
+                show = bool(data.get("show"))
+                members = set(g["userIds"])
+                slots = account_slots()
+                pids = []
+                for p in hc.list_roblox():
+                    acc = account_for_pid(p["pid"])
+                    if acc and acc["userId"] in members:
+                        pids.append((slots.get(acc["userId"], 0), p["pid"]))
+                n = window_util.show_many([pid for _, pid in sorted(pids)], show)
+                if not n:
+                    return self._json({"error": f"กลุ่ม {g['name']} ยังไม่มีจอที่เปิดอยู่"}, 400)
+                log(f"{'แสดง' if show else 'พับ'}จอกลุ่ม {g['name']} {n} จอ")
+                return self._json({"ok": True, "count": n})
             if self.path == "/api/play":
                 if state["queue"]:
                     return self._json({"error": "กำลังเปิดบัญชีอื่นอยู่ รอสักครู่"}, 409)
