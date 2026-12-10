@@ -87,6 +87,25 @@ def focus(pid):
     return _bring_front(hwnd)
 
 
+u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+u32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPCWSTR, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
+WM_SETTEXT = 0x000C
+SMTO_ABORTIFHUNG = 0x0002
+
+
+def set_title(pid, title):
+    """ตั้งชื่อหน้าต่างของ pid (ถ้ายังไม่ตรง) ใช้ timeout กันจอที่ค้างทำให้โปรแกรมค้างตาม"""
+    hwnd = main_window(pid)
+    if not hwnd:
+        return False
+    buf = ctypes.create_unicode_buffer(256)
+    u32.GetWindowTextW(hwnd, buf, 256)
+    if buf.value == title:
+        return True
+    res = ctypes.c_size_t()
+    return bool(u32.SendMessageTimeoutW(hwnd, WM_SETTEXT, 0, title, SMTO_ABORTIFHUNG, 500, ctypes.byref(res)))
+
+
 def press_scancode(scan, hold=0.06):
     """กดปุ่มด้วย scan code (Roblox อ่านปุ่มแบบ scan code)"""
     down = INPUT(INPUT_KEYBOARD, _U(ki=KEYBDINPUT(0, scan, KEYEVENTF_SCANCODE, 0, 0)))

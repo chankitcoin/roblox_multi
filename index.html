@@ -65,6 +65,8 @@
   tr.dragging { opacity:.4; }
   tr.dragging td { background:#4f8cff14; }
   .hint { color:var(--dim); font-size:12.5px; margin:8px 0 0; }
+  .slot { display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:26px; padding:0 6px; border-radius:7px; background:var(--line); color:var(--dim); font-weight:600; font-size:13px; font-variant-numeric:tabular-nums; }
+  .slot.on { background:var(--acc); color:#fff; }
 </style>
 </head>
 <body>
@@ -84,8 +86,8 @@
   <div class="games" id="games"></div>
   <p class="status" id="accStatus"></p>
   <table>
-    <thead><tr><th style="width:28px;padding-right:0"></th><th style="width:36px"><input type="checkbox" class="chk" id="chkAll" onclick="checkAll(this.checked)"></th><th>บัญชี</th><th>โน้ต</th><th>สถานะ</th><th>เปิดล่าสุด</th><th></th></tr></thead>
-    <tbody id="accRows"><tr><td colspan="7" class="empty">กำลังโหลด…</td></tr></tbody>
+    <thead><tr><th style="width:28px;padding-right:0"></th><th style="width:36px"><input type="checkbox" class="chk" id="chkAll" onclick="checkAll(this.checked)"></th><th style="width:44px;padding-right:0">จอ</th><th>บัญชี</th><th>โน้ต</th><th>สถานะ</th><th>เปิดล่าสุด</th><th></th></tr></thead>
+    <tbody id="accRows"><tr><td colspan="8" class="empty">กำลังโหลด…</td></tr></tbody>
   </table>
   <p class="hint">กด "เพิ่มบัญชี" แล้วล็อกอินในหน้าต่างที่เปิดขึ้น หน้าต่างจะปิดเองเมื่อล็อกอินสำเร็จ ข้อมูลล็อกอินเก็บเข้ารหัสไว้ในเครื่องนี้เท่านั้น ห้ามส่งไฟล์ accounts.json ให้ใคร</p>
 
@@ -106,8 +108,8 @@
     <span id="afkInfo" class="afkinfo"></span>
   </div>
   <table>
-    <thead><tr><th>PID</th><th>บัญชี</th><th class="num">หน่วยความจำ</th><th>สถานะ Event</th><th></th></tr></thead>
-    <tbody id="rows"><tr><td colspan="5" class="empty">กำลังโหลด…</td></tr></tbody>
+    <thead><tr><th style="width:60px">จอ</th><th>PID</th><th>บัญชี</th><th class="num">หน่วยความจำ</th><th>สถานะ Event</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody>
   </table>
 
   <h3>บันทึก</h3>
@@ -232,7 +234,10 @@ function play(onlySelected, ids) {
   if (!target) { toast('ใส่ลิงก์เกมหรือ Place ID ก่อน'); $('target').focus(); return; }
   const userIds = ids || (onlySelected ? [...selected] : []);
   if (onlySelected && !userIds.length) { toast('ยังไม่ได้เลือกบัญชี'); return; }
-  api('/api/play', { target, userIds });
+  api('/api/play', { target, userIds }).then(j => {
+    if (j && j.updatePending && confirm(j.error + '\n\nเปิดต่อเลยไหม? (จอที่เปิดอยู่จะถูกปิดเพื่ออัปเดต)'))
+      api('/api/play', { target, userIds, force: true });
+  });
 }
 
 function removeAcc(id, name) { if (confirm(`ลบบัญชี ${name} ออกจากรายการ?`)) api('/api/account/remove', { userId: id }); }
@@ -265,10 +270,11 @@ async function refresh() {
   const nRun = s.accounts.filter(a => running[a.userId]).length;
   $('accCount').textContent = s.accounts.length ? `${s.accounts.length} บัญชี${nRun ? ` · เปิดอยู่ ${nRun}` : ''}` : '';
   if (!document.activeElement?.classList.contains('note') && !dragRow && !savingOrder) {
-    $('accRows').innerHTML = s.accounts.length ? s.accounts.map(a => `
+    $('accRows').innerHTML = s.accounts.length ? s.accounts.map((a, i) => `
       <tr data-id="${a.userId}" ondragstart="dragStart(event)" ondragover="dragOver(event)" ondragend="dragEnd(event)">
         <td class="grip" title="ลากเพื่อสลับลำดับ" onmousedown="this.parentNode.draggable=true">⋮⋮</td>
         <td><input type="checkbox" class="chk acc-chk" data-id="${a.userId}" ${selected.has(a.userId) ? 'checked' : ''} onclick="pick(this)"></td>
+        <td style="padding-right:0"><span class="slot ${running[a.userId] ? 'on' : ''}" title="ลำดับจอ (ลากเพื่อเปลี่ยน)">#${i + 1}</span></td>
         <td class="name"><b>${esc(a.displayName)}</b><small>@${esc(a.username)}</small></td>
         <td><input type="text" class="note" data-id="${a.userId}" value="${esc(a.note)}" placeholder="—" onchange="saveNote(this)"></td>
         <td>${running[a.userId]
@@ -283,7 +289,7 @@ async function refresh() {
           <button class="danger" onclick="removeAcc(${a.userId}, '${esc(a.username)}')">ลบ</button>
         </div></td>
       </tr>`).join('')
-      : '<tr><td colspan="7" class="empty">ยังไม่มีบัญชี — กด "+ เพิ่มบัญชี"</td></tr>';
+      : '<tr><td colspan="8" class="empty">ยังไม่มีบัญชี — กด "+ เพิ่มบัญชี"</td></tr>';
   }
 
   renderAfk(s.afk);
@@ -295,7 +301,8 @@ async function refresh() {
   // จอที่เปิดอยู่
   $('procCount').textContent = s.procs.length ? `${s.procs.length} จอ` : '';
   $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
-    <tr><td class="num">${p.pid}</td>
+    <tr><td>${p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
+    <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
     <td class="num">${esc(p.memory)}</td><td>${procPill(p)}</td>
     <td><div class="acts">
@@ -303,7 +310,7 @@ async function refresh() {
       <button onclick="focusPid(${p.pid})">แสดงจอ</button>
       <button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>
     </div></td></tr>`).join('')
-    : '<tr><td colspan="5" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
+    : '<tr><td colspan="6" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
 
   $('log').textContent = s.log.join('\n') || '—';
 }

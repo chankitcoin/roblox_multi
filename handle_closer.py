@@ -160,6 +160,41 @@ def get_cmdline(pid):
     return cmd
 
 
+k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+
+
+def get_exe_path(pid):
+    """path เต็มของไฟล์ exe ของโปรเซส (ใช้ดูว่าจอนั้นเป็น Roblox เวอร์ชันไหน)"""
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    try:
+        size = wt.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(size.value)
+        return buf.value if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else None
+    finally:
+        k32.CloseHandle(h)
+
+
+k32.GetProcessTimes.argtypes = [wt.HANDLE] + [ctypes.POINTER(wt.FILETIME)] * 4
+
+
+def get_proc_info(pid):
+    """(parent pid, เวลาเริ่มโปรเซสแบบ FILETIME) — ใช้ตามว่าจอที่ Roblox รีสตาร์ทเองมาจากจอไหน"""
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None, None
+    try:
+        pbi = (ctypes.c_size_t * 6)()  # PROCESS_BASIC_INFORMATION, ช่องที่ 5 = InheritedFromUniqueProcessId
+        ret = ctypes.c_ulong(0)
+        ppid = pbi[5] if ntdll.NtQueryInformationProcess(wt.HANDLE(h), 0, pbi, ctypes.sizeof(pbi), ctypes.byref(ret)) == 0 else None
+        t = [wt.FILETIME() for _ in range(4)]
+        ct = (t[0].dwHighDateTime << 32 | t[0].dwLowDateTime) if k32.GetProcessTimes(h, *map(ctypes.byref, t)) else None
+        return ppid, ct
+    finally:
+        k32.CloseHandle(h)
+
+
 def list_roblox():
     out = subprocess.run(
         ["tasklist", "/FI", f"IMAGENAME eq {PROCESS_NAME}", "/FO", "CSV", "/NH"],

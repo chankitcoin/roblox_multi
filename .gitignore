@@ -4,6 +4,7 @@ accounts.json.tmp
 *.tmp
 settings.json
 trackers.json
+pids.json
 
 # โปรแกรมของ Sysinternals (ไม่อนุญาตให้แจกจ่ายต่อ และโปรแกรมไม่ได้ใช้แล้ว)
 ProcessExplorer/

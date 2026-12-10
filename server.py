@@ -2,10 +2,12 @@
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -39,8 +41,80 @@ def close_pid(pid):
     return closed
 
 
+def account_slots():
+    """ลำดับจอ = ลำดับของบัญชีในรายการ (1, 2, 3, ...) ตามที่ลากเรียงในหน้าเว็บ"""
+    return {a["userId"]: i + 1 for i, a in enumerate(accounts.list_accounts())}
+
+
+PIDS = os.path.join(HERE, "pids.json")  # {pid: [เวลาเริ่มโปรเซส, userId]}
+pid_lock = threading.Lock()
+
+
+def account_for_pid(pid):
+    """หาบัญชีของจอ: จาก browsertrackerid ก่อน ถ้าไม่มี (Roblox รีสตาร์ทจอเองเป็น --launch-to-tray)
+    ให้ตามไปดูโปรเซสแม่ที่เคยรู้บัญชีไว้แล้ว"""
+    with pid_lock:
+        try:
+            with open(PIDS, encoding="utf-8") as f:
+                known = json.load(f)
+        except Exception:
+            known = {}
+        ppid, ct = hc.get_proc_info(pid)
+        acc = accounts.account_for_cmdline(hc.get_cmdline(pid))
+        uid = acc["userId"] if acc else None
+        if uid is None:
+            rec = known.get(str(pid))
+            if rec and ct and rec[0] == ct:
+                uid = rec[1]
+            elif ppid and ct:
+                prec = known.get(str(ppid))
+                if prec and prec[0] and prec[0] <= ct:  # แม่ต้องเริ่มก่อนลูก (กัน PID ถูกใช้ซ้ำ)
+                    uid = prec[1]
+        if uid is not None and ct and known.get(str(pid)) != [ct, uid]:
+            known[str(pid)] = [ct, uid]
+            known = dict(list(known.items())[-300:])
+            with open(PIDS, "w", encoding="utf-8") as f:
+                json.dump(known, f)
+    if acc or uid is None:
+        return acc
+    return next((a for a in accounts.list_accounts() if a["userId"] == uid), None)
+
+
+def remember_pid(pid, uid):
+    """จดว่าจอ pid เป็นของบัญชี uid (ใช้กับจอที่ command line ไม่มีข้อมูลบัญชี)"""
+    _, ct = hc.get_proc_info(pid)
+    if not ct:
+        return
+    with pid_lock:
+        try:
+            with open(PIDS, encoding="utf-8") as f:
+                known = json.load(f)
+        except Exception:
+            known = {}
+        known[str(pid)] = [ct, uid]
+        known = dict(list(known.items())[-300:])
+        with open(PIDS, "w", encoding="utf-8") as f:
+            json.dump(known, f)
+
+
+def label_windows():
+    """ใส่เลขลำดับจอในชื่อหน้าต่าง Roblox เช่น "Roblox #3 · username" (เห็นใน taskbar / Alt+Tab)"""
+    slots = account_slots()
+    for p in hc.list_roblox():
+        acc = account_for_pid(p["pid"])
+        if acc and acc["userId"] in slots:
+            try:
+                window_util.set_title(p["pid"], f"Roblox #{slots[acc['userId']]} · {acc['username']}")
+            except Exception:
+                pass
+
+
 def auto_loop():
     while True:
+        try:
+            label_windows()
+        except Exception:
+            pass
         if state["auto"]:
             try:
                 alive = {p["pid"] for p in hc.list_roblox()}
@@ -69,8 +143,65 @@ def save_settings(s):
         json.dump(s, f, ensure_ascii=False, indent=2)
 
 
-def launch_one(user_id, target, wait=True):
+class UpdatePending(Exception):
+    pass
+
+
+_ver_cache = {"t": 0, "v": None}
+
+
+def latest_version():
+    """เวอร์ชัน Roblox ล่าสุดที่ Roblox ปล่อย (cache 60 วินาที) — None ถ้าเช็คไม่ได้"""
+    if time.time() - _ver_cache["t"] > 60:
+        try:
+            with urllib.request.urlopen("https://clientsettings.roblox.com/v2/client-version/WindowsPlayer", timeout=5) as r:
+                _ver_cache["v"] = (json.loads(r.read()).get("clientVersionUpload") or "").lower() or None
+        except Exception:
+            pass  # เช็คไม่ได้ ใช้ค่าเดิม
+        _ver_cache["t"] = time.time()
+    return _ver_cache["v"]
+
+
+def launcher_version():
+    """เวอร์ชันที่ลิงก์ roblox-player: จะเปิด (อ่านจาก registry) — None ถ้าอ่านไม่ได้"""
+    import winreg
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, r"Software\Classes\roblox-player\shell\open\command") as k:
+                m = re.search(r"\\(version-[0-9a-f]+)\\", winreg.QueryValue(k, None) or "", re.I)
+                if m:
+                    return m.group(1).lower()
+        except OSError:
+            pass
+    return None
+
+
+def update_blocker():
+    """ถ้าเปิดจอใหม่แล้ว Roblox จะต้องอัปเดตก่อน (ตัวที่ลิงก์เปิดไม่ใช่เวอร์ชันล่าสุด) และมีจอเปิดอยู่ คืนข้อความเตือน
+    — ตัวอัปเดตของ Roblox จะปิดจอที่เปิดอยู่ทั้งหมด
+    ถ้าตัวที่ลิงก์เปิดเป็นเวอร์ชันล่าสุดแล้ว เปิดได้เลย แม้บางจอจะยังเป็นเวอร์ชันเก่า (ไม่มีการอัปเดต จึงไม่มีจอถูกปิด)"""
+    latest = latest_version()
+    if not latest:
+        return None
+    launcher = launcher_version()
+    if launcher is None:
+        # อ่าน registry ไม่ได้: ใช้วิธีเดิม ดูว่ามีจอที่ไม่ใช่เวอร์ชันล่าสุดไหม
+        vers = {(re.search(r"\\(version-[0-9a-f]+)\\", hc.get_exe_path(p["pid"]) or "", re.I) or [None, None])[1]
+                for p in hc.list_roblox()}
+        launcher = latest if not vers - {latest, None} else None
+    n = len(hc.list_roblox())
+    if launcher != latest and n:
+        return (f"Roblox มีอัปเดตใหม่ ({latest}) — ถ้าเปิดจอใหม่ตอนนี้ ตัวอัปเดตของ Roblox จะปิดจอที่เปิดอยู่ทั้ง {n} จอ "
+                f"ให้ปิดทุกจอแล้วเปิดใหม่ หรือกดเปิดต่อถ้ายอมให้จอเดิมปิด")
+    return None
+
+
+def launch_one(user_id, target, wait=True, force=False):
     """เปิดบัญชีเดียว แล้วรอจนจอใหม่ขึ้นและปิด Event ได้ ก่อนเปิดจอถัดไป"""
+    if not force:
+        msg = update_blocker()
+        if msg:
+            raise UpdatePending(msg)
     before = {p["pid"] for p in hc.list_roblox()}
     # ให้จอเดิมทุกจอถูกปิด Event ก่อน ไม่งั้นจอใหม่จะไปรวมกับจอเก่า
     for pid in before - done_pids:
@@ -78,14 +209,24 @@ def launch_one(user_id, target, wait=True):
             close_pid(pid)
         except Exception:
             pass
+    # จอที่ไม่รู้บัญชี เช่น Roblox ที่ Windows เปิดเองตอนเข้าเครื่อง (--launch-to-tray)
+    # ลิงก์เปิดเกมอาจถูกส่งเข้าโปรเซสนี้แทนการเปิดจอใหม่
+    unknown = [pid for pid in before if account_for_pid(pid) is None]
     name = accounts.launch(user_id, target)
     log(f"{name}: กำลังเปิดเกม")
     if not wait:
         return
-    deadline = time.time() + 60
+    start = time.time()
+    deadline = start + 60
     while time.time() < deadline:
         time.sleep(1.5)
-        new = {p["pid"] for p in hc.list_roblox()} - before
+        alive = {p["pid"] for p in hc.list_roblox()}
+        new = alive - before
+        still_unknown = [pid for pid in unknown if pid in alive]
+        if not new and len(still_unknown) == 1 and time.time() - start > 15:
+            remember_pid(still_unknown[0], user_id)
+            log(f"{name}: เกมเปิดในจอ Roblox ที่เปิดค้างไว้ (PID {still_unknown[0]}) — ผูกจอนี้กับบัญชีแล้ว")
+            return
         for pid in new:
             if pid not in done_pids:
                 try:
@@ -98,12 +239,15 @@ def launch_one(user_id, target, wait=True):
     log(f"{name}: ไม่เห็นจอใหม่ภายใน 60 วินาที")
 
 
-def run_queue(user_ids, target):
+def run_queue(user_ids, target, force=False):
     try:
         for i, uid in enumerate(user_ids):
             state["queue"] = f"{i + 1}/{len(user_ids)}"
             try:
-                launch_one(uid, target)
+                launch_one(uid, target, force=force)
+            except UpdatePending as ex:
+                log(f"หยุดเปิดต่อ: {ex}")
+                break
             except Exception as ex:
                 log(f"บัญชี {uid}: {ex}")
     finally:
@@ -113,11 +257,15 @@ def run_queue(user_ids, target):
 def roblox_exe():
     paths = glob.glob(os.path.expandvars(r"%LOCALAPPDATA%\Roblox\Versions\*\RobloxPlayerBeta.exe"))
     paths += glob.glob(r"C:\Program Files (x86)\Roblox\Versions\*\RobloxPlayerBeta.exe")
-    return max(paths, key=os.path.getmtime) if paths else None
+    paths += glob.glob(r"C:\Program Files\Roblox\Versions\*\RobloxPlayerBeta.exe")
+    latest = _ver_cache["v"]  # ใช้ค่าที่ cache ไว้ ไม่ยิงเน็ตทุกครั้งที่หน้าเว็บ refresh
+    cur = [p for p in paths if latest and f"\\{latest}\\" in p.lower()]
+    return cur[0] if cur else (max(paths, key=os.path.getmtime) if paths else None)
 
 
 def status():
     procs = []
+    slots = account_slots()
     for p in hc.list_roblox():
         try:
             hs = hc.find_singleton_handles(p["pid"])
@@ -127,9 +275,11 @@ def status():
         except Exception as ex:
             p["error"] = str(ex)
             p["event"] = p["mutex"] = None
-        acc = accounts.account_for_cmdline(hc.get_cmdline(p["pid"]))
+        acc = account_for_pid(p["pid"])
         p["account"] = {"userId": acc["userId"], "username": acc["username"], "displayName": acc["displayName"], "note": acc["note"]} if acc else None
+        p["slot"] = slots.get(acc["userId"]) if acc else None
         procs.append(p)
+    procs.sort(key=lambda p: (p["slot"] is None, p["slot"] or 0))  # เรียงตามลำดับจอ จอที่ไม่รู้บัญชีไปท้าย
     with lock:
         return {"auto": state["auto"], "procs": procs, "log": list(state["log"][:30]), "exe": roblox_exe(),
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
@@ -237,8 +387,13 @@ class Handler(BaseHTTPRequestHandler):
                 accounts.parse_target(target)
                 save_settings({**load_settings(), "target": target})
                 ids = [int(x) for x in data.get("userIds", [])] or [a["userId"] for a in accounts.list_accounts()]
+                force = bool(data.get("force"))
+                if not force:
+                    msg = update_blocker()
+                    if msg:
+                        return self._json({"error": msg, "updatePending": True}, 409)
                 state["queue"] = f"0/{len(ids)}"
-                threading.Thread(target=run_queue, args=(ids, target), daemon=True).start()
+                threading.Thread(target=run_queue, args=(ids, target, force), daemon=True).start()
                 return self._json({"ok": True})
             if self.path == "/api/afk":
                 anti_afk.configure(data.get("enabled"), data.get("interval"), data.get("key"))
@@ -273,6 +428,7 @@ if __name__ == "__main__":
                    is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
                    log=log, settings=load_settings().get("antiAfk"))
     threading.Thread(target=auto_loop, daemon=True).start()
+    threading.Thread(target=latest_version, daemon=True).start()
     url = f"http://{HOST}:{PORT}"
     print(f"Roblox Multi กำลังทำงานที่ {url}  (Ctrl+C เพื่อหยุด)")
     threading.Timer(0.8, lambda: webbrowser.open(url)).start()
