@@ -230,14 +230,52 @@ def small_window_setting():
     return {"enabled": sw.get("enabled", True), "size": size}
 
 
+def window_size():
+    return tuple(map(int, small_window_setting()["size"].split("x")))
+
+
+def layout_rect(user_id):
+    """ตำแหน่งจอของบัญชี: เรียง 2x2 ที่มุมซ้ายบนตามลำดับในกลุ่ม (กลุ่มแรกที่บัญชีอยู่)
+    ถ้าไม่อยู่กลุ่มไหน ใช้ลำดับจอแทน (จอ 1-4, 5-8, ... ใช้ช่องเดียวกัน)"""
+    w, h = window_size()
+    g = next((g for g in list_groups() if user_id in g["userIds"]), None)
+    index = g["userIds"].index(user_id) if g else (account_slots().get(user_id) or 1) - 1
+    return window_util.cell_rect(index, w, h)
+
+
+ROBLOX_SETTINGS = os.path.expandvars(r"%LOCALAPPDATA%\Roblox\GlobalBasicSettings_13.xml")
+
+
+def set_start_window(rect):
+    """ตั้งค่าใน Roblox ให้จอถัดไปเปิดเป็นหน้าต่างขนาด rect=(x, y, w, h) ตั้งแต่แรก (ไม่ขยายเต็มจอ)
+    rect=None = คืนค่าเดิมของ Roblox (เปิดเต็มจอ) — Roblox อ่านไฟล์นี้ตอนเริ่มจอใหม่"""
+    try:
+        with open(ROBLOX_SETTINGS, encoding="utf-8", newline="") as f:
+            xml = f.read()
+    except OSError:
+        return False
+    new = re.sub(r'(<bool name="StartMaximized">)\w+(</bool>)', rf"\g<1>{'false' if rect else 'true'}\g<2>", xml)
+    if rect:
+        x, y, w, h = rect
+        # StartScreenSize คือขนาดพื้นที่ในหน้าต่าง: ขอบ+แถบชื่อของ Windows กินไป 16x38 (816x638 -> 800x600)
+        for name, (a, b) in (("StartScreenPosition", (x, y)), ("StartScreenSize", (max(1, w - 16), max(1, h - 38)))):
+            new = re.sub(rf'(<Vector2 name="{name}">\s*<X>)-?\d+(</X>\s*<Y>)-?\d+(</Y>)', rf"\g<1>{a}\g<2>{b}\g<3>", new)
+    if new == xml:
+        return True
+    tmp = ROBLOX_SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(new)
+    os.replace(tmp, ROBLOX_SETTINGS)
+    return True
+
+
 def minimize_launched(name, pids, user_id=None):
-    """จอที่เพิ่งเปิดสำเร็จ: ย่อเป็นจอเล็กเรียงตามลำดับจอ และ/หรือพับลง (ตามตัวเลือก) ก่อนไปเปิดจอถัดไป"""
+    """จอที่เพิ่งเปิดสำเร็จ: ย่อเป็นจอเล็กเรียง 2x2 ตามกลุ่ม และ/หรือพับลง (ตามตัวเลือก) ก่อนไปเปิดจอถัดไป"""
     minimize = load_settings().get("minimizeOnLaunch", True)
     sw = small_window_setting()
     rect = None
     if sw["enabled"]:
-        w, h = map(int, sw["size"].split("x"))
-        rect = window_util.grid_rect(account_slots().get(user_id), w, h)
+        rect = layout_rect(user_id)
     if not minimize and not rect:
         return
     what = " และ".join(filter(None, [f"ย่อเป็น {sw['size']}" if rect else "", "พับจอ" if minimize else ""]))
@@ -269,6 +307,11 @@ def launch_one(user_id, target, wait=True, force=False):
     # จอที่ไม่รู้บัญชี เช่น Roblox ที่ Windows เปิดเองตอนเข้าเครื่อง (--launch-to-tray)
     # ลิงก์เปิดเกมอาจถูกส่งเข้าโปรเซสนี้แทนการเปิดจอใหม่
     unknown = [pid for pid in before if account_for_pid(pid) is None]
+    # ให้จอใหม่เปิดเป็นจอเล็กในช่องของมันตั้งแต่แรก (ไม่ขึ้นเต็มจอก่อนแล้วค่อยย่อ)
+    try:
+        set_start_window(layout_rect(user_id) if small_window_setting()["enabled"] else None)
+    except Exception as ex:
+        log(f"ตั้งค่าขนาดจอของ Roblox ไม่ได้ ({ex})")
     name = accounts.launch(user_id, target)
     log(f"{name}: กำลังเปิดเกม")
     if not wait:
@@ -504,14 +547,19 @@ class Handler(BaseHTTPRequestHandler):
                 # แสดงจอทั้งกลุ่ม (show=true) หรือพับจอทั้งกลุ่ม (show=false)
                 g = find_group(list_groups(), int(data["id"]))
                 show = bool(data.get("show"))
-                members = set(g["userIds"])
-                slots = account_slots()
+                order = {uid: i for i, uid in enumerate(g["userIds"])}  # เรียงตามลำดับจอแล้ว
                 pids = []
                 for p in hc.list_roblox():
                     acc = account_for_pid(p["pid"])
-                    if acc and acc["userId"] in members:
-                        pids.append((slots.get(acc["userId"], 0), p["pid"]))
-                n = window_util.show_many([pid for _, pid in sorted(pids)], show)
+                    if acc and acc["userId"] in order:
+                        pids.append((order[acc["userId"]], p["pid"]))
+                pids.sort()
+                if show:
+                    # จัดจอของกลุ่มเป็นตาราง 2x2 ที่มุมซ้ายบน ตามลำดับในกลุ่ม แล้วดึงขึ้นมาด้านหน้า
+                    w, h = window_size()
+                    for i, pid in pids:
+                        window_util.place_window(pid, window_util.cell_rect(i, w, h))
+                n = window_util.show_many([pid for _, pid in pids], show)
                 if not n:
                     return self._json({"error": f"กลุ่ม {g['name']} ยังไม่มีจอที่เปิดอยู่"}, 400)
                 log(f"{'แสดง' if show else 'พับ'}จอกลุ่ม {g['name']} {n} จอ")
@@ -566,6 +614,12 @@ class Handler(BaseHTTPRequestHandler):
                 subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
                 log(f"PID {pid}: ปิดโปรแกรมแล้ว")
                 return self._json({"ok": True})
+            if self.path == "/api/killall":
+                pids = [p["pid"] for p in hc.list_roblox()]
+                for pid in pids:
+                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+                log(f"ปิดโปรแกรม Roblox ทั้งหมดแล้ว ({len(pids)} โปรเซส)")
+                return self._json({"ok": True, "count": len(pids)})
         except Exception as ex:
             return self._json({"error": str(ex)}, 500)
         self._json({"error": "not found"}, 404)

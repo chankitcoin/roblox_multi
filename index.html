@@ -117,6 +117,7 @@
   <div class="bar">
     <button onclick="api('/api/launch')">เปิด Roblox เปล่า</button>
     <button onclick="api('/api/close')">ปิด Event ทุกจอ</button>
+    <button class="danger" onclick="killAll()">ปิดทั้งหมด</button>
     <span id="mutex" class="pill" style="padding:5px 12px"></span>
     <div id="auto" class="toggle" onclick="toggleAuto()"><div class="sw"></div><span>ปิด Event อัตโนมัติ</span></div>
   </div>
@@ -194,6 +195,14 @@ function killAcc(id, name) {
   const pids = running[id] || [];
   if (!pids.length || !confirm(`ปิดจอ Roblox ของ ${name}?`)) return;
   pids.forEach(pid => api('/api/kill', { pid }, true));
+}
+
+async function killAll() {
+  const n = $('procCount').textContent;
+  if (!n) return toast('ยังไม่มี Roblox เปิดอยู่');
+  if (!confirm(`ปิด Roblox ทั้งหมด (${n})?`)) return;
+  const j = await api('/api/killall', {}, true);
+  if (!j.error) toast(`ปิดแล้ว ${j.count} โปรเซส`);
 }
 
 // ---- ลากสลับลำดับบัญชี ----
@@ -325,7 +334,7 @@ function renderGroups(total) {
     + groups.map(g => `<span class="gtab ${groupFilter === g.id ? 'active' : ''}" onclick="setGroupFilter(${g.id})" ondblclick="renameGroup(event, ${g.id})" title="คลิกเพื่อดูเฉพาะกลุ่มนี้ · ดับเบิลคลิกเพื่อเปลี่ยนชื่อ">
         ${esc(g.name)} <span class="n">${g.userIds.length}</span>
         <button onclick="playGroup(event, ${g.id})" title="เปิดเกมทุกบัญชีในกลุ่มนี้">▶</button>
-        <button onclick="groupWindows(event, ${g.id}, true)" title="แสดงจอทั้งกลุ่ม (คืนจอที่พับไว้ขึ้นมา)">🗖</button>
+        <button onclick="groupWindows(event, ${g.id}, true)" title="แสดงจอทั้งกลุ่ม เรียงเป็นตาราง 2×2 ที่มุมซ้ายบน">🗖</button>
         <button onclick="groupWindows(event, ${g.id}, false)" title="พับจอทั้งกลุ่ม">🗕</button>
         <button onclick="renameGroup(event, ${g.id})" title="เปลี่ยนชื่อ">✎</button>
         <button class="x" onclick="removeGroup(event, ${g.id})" title="ลบกลุ่ม">×</button></span>`).join('')

@@ -102,16 +102,12 @@ def work_area():
     return r.left, r.top, r.right, r.bottom
 
 
-def grid_rect(slot, w, h):
-    """ตำแหน่งจอลำดับที่ slot (1, 2, 3, ...) เรียงเป็นตารางเต็มพื้นที่จอ ถ้าเกินวนกลับมุมซ้ายบนแบบเหลื่อมกัน"""
-    left, top, right, bottom = work_area()
-    cols = max(1, (right - left) // w)
-    rows = max(1, (bottom - top) // h)
-    i = max(0, (slot or 1) - 1)
-    lap, i = divmod(i, cols * rows)
-    x = left + (i % cols) * w + lap * 30
-    y = top + (i // cols) * h + lap * 30
-    return x, y, w, h
+def cell_rect(index, w, h, cols=2, rows=2):
+    """ช่องที่ index (0, 1, 2, ...) ในตาราง cols x rows ที่มุมซ้ายบนของจอ เช่น 2x2:
+    0 = ซ้ายบน, 1 = ขวาบน, 2 = ซ้ายล่าง, 3 = ขวาล่าง (เกินจำนวนช่องวนกลับมาที่ช่องแรก)"""
+    left, top, _, _ = work_area()
+    i = max(0, index) % (cols * rows)
+    return left + (i % cols) * w, top + (i // cols) * h, w, h
 
 
 def place_window(pid, rect, minimize=False):
