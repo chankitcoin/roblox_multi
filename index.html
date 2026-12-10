@@ -67,6 +67,7 @@
   .hint { color:var(--dim); font-size:12.5px; margin:8px 0 0; }
   .slot { display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:26px; padding:0 6px; border-radius:7px; background:var(--line); color:var(--dim); font-weight:600; font-size:13px; font-variant-numeric:tabular-nums; }
   .slot.on { background:var(--acc); color:#fff; }
+  tr.bg td { opacity:.55; }
 </style>
 </head>
 <body>
@@ -252,7 +253,18 @@ function procPill(p) {
   return p.event ? '<span class="pill warn">ยังล็อกอยู่</span>' : '<span class="pill ok">ปิดแล้ว</span>';
 }
 
+// ไม่ส่งคำขอสถานะซ้อนกัน: ถ้าเซิร์ฟเวอร์ตอบช้า คำขอที่สะสมจะทำให้ยิ่งช้าลงเรื่อยๆ
+let refreshing = false, refreshAgain = false;
 async function refresh() {
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  try { await doRefresh(); } finally {
+    refreshing = false;
+    if (refreshAgain) { refreshAgain = false; refresh(); }
+  }
+}
+
+async function doRefresh() {
   let s;
   try { s = await (await fetch('/api/status')).json(); }
   catch (e) { $('rows').innerHTML = $('accRows').innerHTML = '<tr><td colspan="6" class="empty">เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รัน start.bat</td></tr>'; return; }
@@ -269,7 +281,8 @@ async function refresh() {
 
   // บัญชี (ไม่วาดใหม่ขณะกำลังพิมพ์โน้ต)
   running = {};
-  s.procs.forEach(p => { if (p.account) (running[p.account.userId] ||= []).push(p.pid); });
+  s.procs.forEach(p => { p.window = p.window !== false; });  // เซิร์ฟเวอร์รุ่นเก่าไม่ส่งค่านี้ ถือว่ามีจอ
+  s.procs.forEach(p => { if (p.account && p.window) (running[p.account.userId] ||= []).push(p.pid); });
   const nRun = s.accounts.filter(a => running[a.userId]).length;
   $('accCount').textContent = s.accounts.length ? `${s.accounts.length} บัญชี${nRun ? ` · เปิดอยู่ ${nRun}` : ''}` : '';
   if (!document.activeElement?.classList.contains('note') && !dragRow && !savingOrder) {
@@ -303,15 +316,16 @@ async function refresh() {
   else { me.className = 'pill warn'; me.textContent = '🛡 กันจอปิดต่อกัน: รอ'; me.title = 'มีจอ Roblox เป็นจอหลักอยู่ จะเริ่มทำงานเมื่อจอนั้นปิด (ปิดจอ Roblox ทั้งหมดแล้วเปิดใหม่จะเริ่มทันที)'; }
 
   // จอที่เปิดอยู่
-  $('procCount').textContent = s.procs.length ? `${s.procs.length} จอ` : '';
+  const nWin = s.procs.filter(p => p.window).length, nBg = s.procs.length - nWin;
+  $('procCount').textContent = s.procs.length ? `${nWin} จอ${nBg ? ` · เบื้องหลัง ${nBg} โปรเซส` : ''}` : '';
   $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
-    <tr><td>${p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
+    <tr class="${p.window ? '' : 'bg'}" title="${p.window ? '' : 'โปรเซสที่ Roblox ทิ้งไว้เบื้องหลังหลังปิดจอ ไม่มีหน้าต่าง กดปิดจอเพื่อปิดโปรเซสนี้ได้'}"><td>${!p.window ? '<span class="slot">–</span>' : p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
     <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
-    <td class="num">${esc(p.memory)}</td><td>${procPill(p)}</td>
+    <td class="num">${esc(p.memory)}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
     <td><div class="acts">
       ${p.event ? `<button onclick="api('/api/close',{pid:${p.pid}})">ปิด Event</button>` : ''}
-      <button onclick="focusPid(${p.pid})">แสดงจอ</button>
+      ${p.window ? `<button onclick="focusPid(${p.pid})">แสดงจอ</button>` : ''}
       <button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>
     </div></td></tr>`).join('')
     : '<tr><td colspan="6" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';

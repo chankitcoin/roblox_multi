@@ -84,6 +84,22 @@ def minimize_when_ready(pid, timeout=40, settle=2.0):
     return False
 
 
+def main_windows(pids):
+    """{pid: หน้าต่างหลัก} ของหลายโปรเซสใน EnumWindows รอบเดียว (pid ที่ไม่มีหน้าต่างจะไม่อยู่ในผล)"""
+    want, found = set(pids), {}
+
+    def cb(hwnd, _):
+        p = wt.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value in want and p.value not in found and u32.IsWindowVisible(hwnd) \
+                and u32.GetWindowTextLengthW(hwnd) > 0 and not u32.GetWindow(hwnd, 4):  # GW_OWNER
+            found[p.value] = hwnd
+        return True
+
+    u32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found
+
+
 def _bring_front(hwnd):
     # Windows ไม่ยอมให้โปรแกรมเบื้องหลังแย่งโฟกัส ถ้าโปรแกรมเราเป็นคนส่ง input ล่าสุดจะยอม
     # ใช้การขยับเมาส์ 0 พิกเซล (ไม่ใช้ Alt เพราะปล่อย Alt แล้วหน้าต่างเข้าโหมดเมนู กินปุ่มถัดไป)

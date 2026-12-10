@@ -282,7 +282,11 @@ def roblox_exe():
 def status():
     procs = []
     slots = account_slots()
-    for p in hc.list_roblox():
+    listed = hc.list_roblox()
+    # Roblox ทิ้งโปรเซสไว้เบื้องหลัง (--launch-to-tray) หลังปิดจอ: ไม่มีหน้าต่าง จึงไม่นับว่าจอเปิดอยู่
+    wins = window_util.main_windows([p["pid"] for p in listed])
+    for p in listed:
+        p["window"] = p["pid"] in wins
         try:
             hs = hc.find_singleton_handles(p["pid"])
             p["event"] = any(h[2].endswith("ROBLOX_singletonEvent") for h in hs)
@@ -295,7 +299,8 @@ def status():
         p["account"] = {"userId": acc["userId"], "username": acc["username"], "displayName": acc["displayName"], "note": acc["note"]} if acc else None
         p["slot"] = slots.get(acc["userId"]) if acc else None
         procs.append(p)
-    procs.sort(key=lambda p: (p["slot"] is None, p["slot"] or 0))  # เรียงตามลำดับจอ จอที่ไม่รู้บัญชีไปท้าย
+    # เรียงตามลำดับจอ จอที่ไม่รู้บัญชีไปท้าย โปรเซสเบื้องหลังที่ไม่มีหน้าต่างไว้ท้ายสุด
+    procs.sort(key=lambda p: (not p["window"], p["slot"] is None, p["slot"] or 0))
     with lock:
         return {"auto": state["auto"], "procs": procs, "log": list(state["log"][:30]), "exe": roblox_exe(),
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
