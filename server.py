@@ -219,18 +219,36 @@ def update_blocker():
     return None
 
 
-def minimize_launched(name, pids):
-    """พับจอที่เพิ่งเปิดสำเร็จลง (ถ้าเปิดตัวเลือกไว้) ก่อนไปเปิดจอถัดไป"""
-    if not load_settings().get("minimizeOnLaunch", True):
+# Roblox ไม่ยอมให้หน้าต่างเล็กกว่า 816x638 (สั่งเล็กกว่านี้จะถูกขยายเป็นขนาดนี้ แล้วจอที่เรียงไว้จะซ้อนกัน)
+WINDOW_SIZES = ("816x638", "1024x768", "1280x720")
+
+
+def small_window_setting():
+    """{"enabled": bool, "size": "800x600"} — ย่อจอที่เปิดใหม่เป็นหน้าต่างเล็ก (Roblox ตั้งค่าเริ่มเป็นเต็มจอ)"""
+    sw = load_settings().get("smallWindow") or {}
+    size = sw.get("size") if sw.get("size") in WINDOW_SIZES else WINDOW_SIZES[0]
+    return {"enabled": sw.get("enabled", True), "size": size}
+
+
+def minimize_launched(name, pids, user_id=None):
+    """จอที่เพิ่งเปิดสำเร็จ: ย่อเป็นจอเล็กเรียงตามลำดับจอ และ/หรือพับลง (ตามตัวเลือก) ก่อนไปเปิดจอถัดไป"""
+    minimize = load_settings().get("minimizeOnLaunch", True)
+    sw = small_window_setting()
+    rect = None
+    if sw["enabled"]:
+        w, h = map(int, sw["size"].split("x"))
+        rect = window_util.grid_rect(account_slots().get(user_id), w, h)
+    if not minimize and not rect:
         return
+    what = " และ".join(filter(None, [f"ย่อเป็น {sw['size']}" if rect else "", "พับจอ" if minimize else ""]))
     for pid in pids:
         try:
-            if window_util.minimize_when_ready(pid):
-                log(f"{name}: พับจอแล้ว (PID {pid})")
+            if window_util.prepare_when_ready(pid, rect, minimize):
+                log(f"{name}: {what}แล้ว (PID {pid})")
             else:
-                log(f"{name}: ไม่เห็นหน้าต่างของ PID {pid} จึงไม่ได้พับจอ")
+                log(f"{name}: ไม่เห็นหน้าต่างของ PID {pid} จึงไม่ได้{what}")
         except Exception as ex:
-            log(f"{name}: พับจอไม่ได้ ({ex})")
+            log(f"{name}: {what}ไม่ได้ ({ex})")
 
 
 def launch_one(user_id, target, wait=True, force=False):
@@ -265,7 +283,7 @@ def launch_one(user_id, target, wait=True, force=False):
         if not new and len(still_unknown) == 1 and time.time() - start > 15:
             remember_pid(still_unknown[0], user_id)
             log(f"{name}: เกมเปิดในจอ Roblox ที่เปิดค้างไว้ (PID {still_unknown[0]}) — ผูกจอนี้กับบัญชีแล้ว")
-            minimize_launched(name, still_unknown[:1])
+            minimize_launched(name, still_unknown[:1], user_id)
             return
         for pid in new:
             if pid not in done_pids:
@@ -277,7 +295,7 @@ def launch_one(user_id, target, wait=True, force=False):
         shown = sorted(window_util.main_windows(list(new))) if new and new <= done_pids else []
         if shown:
             log(f"{name}: เปิดแล้ว (PID {', '.join(map(str, shown))})")
-            minimize_launched(name, shown)
+            minimize_launched(name, shown, user_id)
             return
     log(f"{name}: ไม่เห็นจอใหม่ภายใน 60 วินาที")
 
@@ -340,7 +358,7 @@ def status():
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": dict(mutex_guard.state),
                 "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
-                "groups": list_groups()}
+                "groups": list_groups(), "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -512,6 +530,15 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": msg, "updatePending": True}, 409)
                 state["queue"] = f"0/{len(ids)}"
                 threading.Thread(target=run_queue, args=(ids, target, force), daemon=True).start()
+                return self._json({"ok": True})
+            if self.path == "/api/smallwindow":
+                sw = small_window_setting()
+                if "enabled" in data:
+                    sw["enabled"] = bool(data["enabled"])
+                if data.get("size") in WINDOW_SIZES:
+                    sw["size"] = data["size"]
+                save_settings({**load_settings(), "smallWindow": sw})
+                log(f"จอเล็กตอนเปิด: {'เปิด ' + sw['size'] if sw['enabled'] else 'ปิด (ใช้ขนาดของ Roblox)'}")
                 return self._json({"ok": True})
             if self.path == "/api/minimize":
                 save_settings({**load_settings(), "minimizeOnLaunch": bool(data.get("enabled"))})

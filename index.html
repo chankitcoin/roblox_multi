@@ -68,6 +68,7 @@
   .slot { display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:26px; padding:0 6px; border-radius:7px; background:var(--line); color:var(--dim); font-weight:600; font-size:13px; font-variant-numeric:tabular-nums; }
   .slot.on { background:var(--acc); color:#fff; }
   tr.bg td { opacity:.55; }
+  .sizesel { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 6px; font:inherit; font-size:13px; }
   .groups { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:0 0 10px; }
   .gtab { display:inline-flex; align-items:center; gap:4px; background:var(--card); border:1px solid var(--line); border-radius:20px; padding:3px 6px 3px 12px; font-size:13px; cursor:pointer; user-select:none; }
   .gtab.all { padding-right:12px; }
@@ -99,7 +100,9 @@
     <button id="playAll" onclick="play(false)">เปิดทุกบัญชี</button>
     <button id="addBtn" onclick="api('/api/account/add')">+ เพิ่มบัญชี</button>
     <button id="cancelBtn" class="danger" style="display:none" onclick="api('/api/account/cancel', {}, true)">ยกเลิกล็อกอิน</button>
-    <div id="minimize" class="toggle" onclick="toggleMinimize()" title="เมื่อจอเกมเปิดสำเร็จ พับจอลงก่อนเปิดจอถัดไป"><div class="sw"></div><span>พับจอหลังเปิด</span></div>
+    <div id="small" class="toggle" onclick="toggleSmall()" title="ย่อจอที่เปิดใหม่เป็นหน้าต่างเล็ก เรียงตามลำดับจอ (ไม่เปิดเต็มจอ)"><div class="sw"></div><span>จอเล็ก</span></div>
+    <select id="smallSize" class="sizesel" onchange="api('/api/smallwindow', { size: this.value }, true)" title="ขนาดจอเล็ก"></select>
+    <div id="minimize" class="toggle" style="margin-left:0" onclick="toggleMinimize()" title="เมื่อจอเกมเปิดสำเร็จ พับจอลงก่อนเปิดจอถัดไป"><div class="sw"></div><span>พับจอหลังเปิด</span></div>
   </div>
   <div class="games" id="games"></div>
   <div class="groups" id="groups"></div>
@@ -159,7 +162,16 @@ async function api(path, body = {}, quiet = false) {
 
 function toggleAuto() { auto = !auto; $('auto').classList.toggle('on', auto); api('/api/auto', { enabled: auto }); }
 function saveTarget() { const v = $('target').value.trim(); if (v) api('/api/target', { target: v }, true); }
-let minimizeOn = true;
+let minimizeOn = true, smallOn = true;
+function toggleSmall() { smallOn = !smallOn; $('small').classList.toggle('on', smallOn); api('/api/smallwindow', { enabled: smallOn }, true); }
+function renderSmall(sw, sizes) {
+  if (!sw) return;
+  smallOn = sw.enabled; $('small').classList.toggle('on', smallOn);
+  const sel = $('smallSize');
+  if (!sel.options.length) sel.innerHTML = (sizes || []).map((z, i) => `<option value="${z}">${z.replace('x', '×')}${i ? '' : ' (เล็กสุด)'}</option>`).join('');
+  if (document.activeElement !== sel) sel.value = sw.size;
+  sel.disabled = !smallOn;
+}
 function toggleMinimize() { minimizeOn = !minimizeOn; $('minimize').classList.toggle('on', minimizeOn); api('/api/minimize', { enabled: minimizeOn }, true); }
 let afkOn = true;
 function setAfk(body) { api('/api/afk', body, true); }
@@ -414,6 +426,7 @@ async function doRefresh() {
   }
 
   renderAfk(s.afk);
+  renderSmall(s.smallWindow, s.windowSizes);
   minimizeOn = s.minimize !== false; $('minimize').classList.toggle('on', minimizeOn);
   const m = s.mutex || {}, me = $('mutex');
   if (m.error) { me.className = 'pill bad'; me.textContent = 'Mutex: ' + m.error; me.title = ''; }

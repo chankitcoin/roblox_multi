@@ -84,6 +84,69 @@ def minimize_when_ready(pid, timeout=40, settle=2.0):
     return False
 
 
+class WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [("length", wt.UINT), ("flags", wt.UINT), ("showCmd", wt.UINT),
+                ("ptMinPosition", wt.POINT), ("ptMaxPosition", wt.POINT), ("rcNormalPosition", wt.RECT)]
+
+
+u32.GetWindowPlacement.argtypes = [wt.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+u32.SetWindowPlacement.argtypes = [wt.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+u32.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, ctypes.c_void_p, wt.UINT]
+SW_SHOWNORMAL, SW_SHOWMINNOACTIVE = 1, 7
+
+
+def work_area():
+    """พื้นที่จอหลักที่ไม่รวม taskbar (left, top, right, bottom)"""
+    r = wt.RECT()
+    u32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0)  # SPI_GETWORKAREA
+    return r.left, r.top, r.right, r.bottom
+
+
+def grid_rect(slot, w, h):
+    """ตำแหน่งจอลำดับที่ slot (1, 2, 3, ...) เรียงเป็นตารางเต็มพื้นที่จอ ถ้าเกินวนกลับมุมซ้ายบนแบบเหลื่อมกัน"""
+    left, top, right, bottom = work_area()
+    cols = max(1, (right - left) // w)
+    rows = max(1, (bottom - top) // h)
+    i = max(0, (slot or 1) - 1)
+    lap, i = divmod(i, cols * rows)
+    x = left + (i % cols) * w + lap * 30
+    y = top + (i // cols) * h + lap * 30
+    return x, y, w, h
+
+
+def place_window(pid, rect, minimize=False):
+    """ตั้งหน้าต่างเป็นขนาดปกติ (ไม่ขยายเต็มจอ) ตาม rect=(x, y, w, h) แล้วพับลงถ้า minimize
+    ใช้ SetWindowPlacement จึงจำขนาดไว้ แม้จอพับอยู่ พอกดแสดงจอจะขึ้นมาเป็นขนาดนี้"""
+    hwnd = main_window(pid)
+    if not hwnd:
+        return False
+    wp = WINDOWPLACEMENT()
+    wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+    u32.GetWindowPlacement(hwnd, ctypes.byref(wp))
+    x, y, w, h = rect
+    wp.rcNormalPosition = wt.RECT(x, y, x + w, y + h)
+    wp.flags = 0
+    wp.showCmd = SW_SHOWMINNOACTIVE if minimize else SW_SHOWNORMAL
+    return bool(u32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+
+
+def prepare_when_ready(pid, rect=None, minimize=True, timeout=40, settle=2.0):
+    """รอจนหน้าต่างของ pid ขึ้น แล้วย่อเป็นจอเล็กตาม rect (ถ้ามี) และ/หรือพับลง — คืน True ถ้าเจอหน้าต่าง"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if main_window(pid):
+            time.sleep(settle)  # ให้ Roblox สร้างหน้าต่างเสร็จ (และขยายเต็มจอเองตามค่า StartMaximized) ก่อน
+            if rect:
+                place_window(pid, rect, minimize)
+            elif minimize:
+                hwnd = main_window(pid)
+                if hwnd and not u32.IsIconic(hwnd):
+                    u32.ShowWindow(hwnd, SW_MINIMIZE)
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def main_windows(pids):
     """{pid: หน้าต่างหลัก} ของหลายโปรเซสใน EnumWindows รอบเดียว (pid ที่ไม่มีหน้าต่างจะไม่อยู่ในผล)"""
     want, found = set(pids), {}
