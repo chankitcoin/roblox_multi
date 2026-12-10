@@ -83,32 +83,50 @@ def _query_unicode(handle, info_class):
 
 
 def find_singleton_handles(pid):
-    """คืน list ของ (handle_value, ชื่อ object) ที่ตรงกับ singleton ในโปรเซส pid"""
+    """คืน list ของ (handle_value, ชนิด, ชื่อ object) ที่ตรงกับ singleton ในโปรเซส pid"""
+    res = find_singleton_handles_many([pid])[pid]
+    if isinstance(res, Exception):
+        raise res
+    return res
+
+
+def find_singleton_handles_many(pids):
+    """เหมือน find_singleton_handles แต่หลายโปรเซสพร้อมกัน: อ่านตาราง handle ของทั้งเครื่องแค่รอบเดียว
+    (ตารางมีเป็นแสน handle การไล่อ่านใหม่ทุกจอทำให้หน้าเว็บช้า)
+    คืน {pid: list หรือ Exception ถ้าเปิดโปรเซสนั้นไม่ได้}"""
+    _buf, entries = _system_handles()
+    by_pid = {pid: [] for pid in pids}
+    for e in entries:
+        lst = by_pid.get(e.UniqueProcessId)
+        if lst is not None:
+            lst.append((e.HandleValue, e.ObjectTypeIndex))
+    type_cache = {}  # {ObjectTypeIndex: ชื่อชนิด} เป็นค่าเดียวกันทั้งระบบ ใช้ร่วมกันได้ทุกโปรเซส
+    return {pid: _singletons_in(pid, values, type_cache) for pid, values in by_pid.items()}
+
+
+def _singletons_in(pid, handles, type_cache):
     hproc = k32.OpenProcess(PROCESS_DUP_HANDLE, False, pid)
     if not hproc:
-        raise PermissionError(f"OpenProcess({pid}) ล้มเหลว (error {ctypes.get_last_error()}) — ลองรันแบบ Administrator")
+        return PermissionError(f"OpenProcess({pid}) ล้มเหลว (error {ctypes.get_last_error()}) — ลองรันแบบ Administrator")
     found = []
-    type_cache = {}
     me = k32.GetCurrentProcess()
     try:
-        _buf, entries = _system_handles()
-        for e in entries:
-            if e.UniqueProcessId != pid:
-                continue
+        for hv, tidx in handles:
+            if type_cache.get(tidx, "Event") not in ("Event", "Mutant"):
+                continue  # รู้ชนิดแล้วว่าไม่ใช่ ไม่ต้องดึง handle มาดู
             dup = wt.HANDLE()
-            if not k32.DuplicateHandle(hproc, wt.HANDLE(e.HandleValue), me, ctypes.byref(dup), 0, False, DUPLICATE_SAME_ACCESS):
+            if not k32.DuplicateHandle(hproc, wt.HANDLE(hv), me, ctypes.byref(dup), 0, False, DUPLICATE_SAME_ACCESS):
                 continue
             try:
-                tname = type_cache.get(e.ObjectTypeIndex)
+                tname = type_cache.get(tidx)
                 if tname is None:
-                    tname = _query_unicode(dup, ObjectTypeInformation) or ""
-                    type_cache[e.ObjectTypeIndex] = tname
+                    tname = type_cache[tidx] = _query_unicode(dup, ObjectTypeInformation) or ""
                 # ดึงชื่อเฉพาะ Event/Mutant (ดึงชื่อของ File/Pipe อาจค้างได้)
                 if tname not in ("Event", "Mutant"):
                     continue
                 name = _query_unicode(dup, ObjectNameInformation)
                 if name and name.endswith(TARGET_NAMES):
-                    found.append((e.HandleValue, tname, name))
+                    found.append((hv, tname, name))
             finally:
                 k32.CloseHandle(dup)
     finally:

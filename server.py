@@ -285,10 +285,16 @@ def status():
     listed = hc.list_roblox()
     # Roblox ทิ้งโปรเซสไว้เบื้องหลัง (--launch-to-tray) หลังปิดจอ: ไม่มีหน้าต่าง จึงไม่นับว่าจอเปิดอยู่
     wins = window_util.main_windows([p["pid"] for p in listed])
+    try:
+        handles = hc.find_singleton_handles_many([p["pid"] for p in listed])
+    except Exception as ex:
+        handles = {p["pid"]: ex for p in listed}
     for p in listed:
         p["window"] = p["pid"] in wins
         try:
-            hs = hc.find_singleton_handles(p["pid"])
+            hs = handles[p["pid"]]
+            if isinstance(hs, Exception):
+                raise hs
             p["event"] = any(h[2].endswith("ROBLOX_singletonEvent") for h in hs)
             p["mutex"] = any(h[2].endswith("ROBLOX_singletonMutex") for h in hs)
             p["error"] = None
@@ -430,7 +436,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if self.path == "/api/focus":
                 pid = int(data["pid"])
-                if pid not in {p["pid"] for p in hc.list_roblox()}:
+                # เช็คชื่อ exe ของ pid ตรงๆ เร็วกว่าเรียก tasklist ทั้งเครื่อง
+                if not (hc.get_exe_path(pid) or "").lower().endswith("\\" + hc.PROCESS_NAME.lower()):
                     return self._json({"error": "ไม่ใช่โปรเซส Roblox"}, 400)
                 window_util.focus(pid)
                 return self._json({"ok": True})
