@@ -143,6 +143,29 @@ def save_settings(s):
         json.dump(s, f, ensure_ascii=False, indent=2)
 
 
+def list_groups():
+    """กลุ่มบัญชี [{id, name, userIds}] — ตัดบัญชีที่ถูกลบไปแล้วออก เรียงสมาชิกตามลำดับจอ"""
+    slots = account_slots()
+    return [{"id": g["id"], "name": g["name"],
+             "userIds": sorted((u for u in g.get("userIds", []) if u in slots), key=slots.get)}
+            for g in load_settings().get("groups", [])]
+
+
+def edit_groups(fn):
+    s = load_settings()
+    groups = s.get("groups", [])
+    result = fn(groups)
+    save_settings({**s, "groups": groups})
+    return result
+
+
+def find_group(groups, gid):
+    g = next((g for g in groups if g["id"] == gid), None)
+    if not g:
+        raise ValueError("ไม่พบกลุ่มนี้")
+    return g
+
+
 class UpdatePending(Exception):
     pass
 
@@ -312,7 +335,8 @@ def status():
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": dict(mutex_guard.state),
-                "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True)}
+                "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
+                "groups": list_groups()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -406,6 +430,42 @@ class Handler(BaseHTTPRequestHandler):
                     if g["target"] == data.get("target"):
                         g["name"] = str(data.get("name", "")).strip()[:60] or g["name"]
                 save_settings(s)
+                return self._json({"ok": True})
+            if self.path == "/api/group/create":
+                name = str(data.get("name", "")).strip()[:40]
+                if not name:
+                    return self._json({"error": "ตั้งชื่อกลุ่มก่อน"}, 400)
+                ids = [int(u) for u in data.get("userIds", [])]
+
+                def create(groups):
+                    gid = max((g["id"] for g in groups), default=0) + 1
+                    groups.append({"id": gid, "name": name, "userIds": ids})
+                    return gid
+                gid = edit_groups(create)
+                log(f"สร้างกลุ่ม {name}")
+                return self._json({"ok": True, "id": gid})
+            if self.path == "/api/group/rename":
+                name = str(data.get("name", "")).strip()[:40]
+                if not name:
+                    return self._json({"error": "ตั้งชื่อกลุ่มก่อน"}, 400)
+                edit_groups(lambda gs: find_group(gs, int(data["id"])).update(name=name))
+                return self._json({"ok": True})
+            if self.path == "/api/group/remove":
+                gid = int(data["id"])
+                edit_groups(lambda gs: gs.remove(find_group(gs, gid)))
+                log(f"ลบกลุ่ม {gid}")
+                return self._json({"ok": True})
+            if self.path == "/api/group/member":
+                # เพิ่ม/ถอนบัญชี (จอ) เข้า-ออกจากกลุ่ม
+                gid, uids, add = int(data["id"]), [int(u) for u in data.get("userIds", [])], bool(data.get("add"))
+
+                def member(groups):
+                    g = find_group(groups, gid)
+                    cur = [u for u in g.get("userIds", []) if u not in uids]
+                    g["userIds"] = cur + uids if add else cur
+                    return g["name"]
+                name = edit_groups(member)
+                log(f"{'เพิ่ม' if add else 'ถอน'} {len(uids)} บัญชี {'เข้า' if add else 'ออกจาก'}กลุ่ม {name}")
                 return self._json({"ok": True})
             if self.path == "/api/play":
                 if state["queue"]:

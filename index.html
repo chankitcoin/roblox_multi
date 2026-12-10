@@ -68,6 +68,22 @@
   .slot { display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:26px; padding:0 6px; border-radius:7px; background:var(--line); color:var(--dim); font-weight:600; font-size:13px; font-variant-numeric:tabular-nums; }
   .slot.on { background:var(--acc); color:#fff; }
   tr.bg td { opacity:.55; }
+  .groups { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:0 0 10px; }
+  .gtab { display:inline-flex; align-items:center; gap:4px; background:var(--card); border:1px solid var(--line); border-radius:20px; padding:3px 6px 3px 12px; font-size:13px; cursor:pointer; user-select:none; }
+  .gtab.all { padding-right:12px; }
+  .gtab:hover { border-color:#3a4150; }
+  .gtab.active { border-color:var(--acc); background:#4f8cff18; }
+  .gtab .n { color:var(--dim); font-size:12px; }
+  .gtab button { border:0; background:none; color:var(--dim); padding:0 5px; font-size:13px; line-height:1.4; }
+  .gtab button:hover { color:var(--text); } .gtab button.x:hover { color:var(--bad); }
+  .groups > button { padding:3px 12px; border-radius:20px; font-size:13px; }
+  .gcell { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+  .gchip { display:inline-flex; align-items:center; background:#4f8cff22; color:#9dbcff; border-radius:12px; padding:1px 2px 1px 9px; font-size:12px; white-space:nowrap; }
+  .gchip button { border:0; background:none; color:inherit; padding:0 6px; font-size:13px; line-height:1.2; opacity:.7; }
+  .gchip button:hover { opacity:1; color:var(--bad); }
+  .grp-add { background:transparent; color:var(--dim); border:1px dashed var(--line); border-radius:12px; padding:1px 4px; font:inherit; font-size:12px; cursor:pointer; max-width:90px; }
+  .grp-add:hover, .grp-add:focus { border-color:var(--acc); color:var(--text); outline:none; }
+  .grp-add option { background:var(--card); color:var(--text); }
 </style>
 </head>
 <body>
@@ -86,10 +102,11 @@
     <div id="minimize" class="toggle" onclick="toggleMinimize()" title="เมื่อจอเกมเปิดสำเร็จ พับจอลงก่อนเปิดจอถัดไป"><div class="sw"></div><span>พับจอหลังเปิด</span></div>
   </div>
   <div class="games" id="games"></div>
+  <div class="groups" id="groups"></div>
   <p class="status" id="accStatus"></p>
   <table>
-    <thead><tr><th style="width:28px;padding-right:0"></th><th style="width:36px"><input type="checkbox" class="chk" id="chkAll" onclick="checkAll(this.checked)"></th><th style="width:44px;padding-right:0">จอ</th><th>บัญชี</th><th>โน้ต</th><th>สถานะ</th><th>เปิดล่าสุด</th><th></th></tr></thead>
-    <tbody id="accRows"><tr><td colspan="8" class="empty">กำลังโหลด…</td></tr></tbody>
+    <thead><tr><th style="width:28px;padding-right:0"></th><th style="width:36px"><input type="checkbox" class="chk" id="chkAll" onclick="checkAll(this.checked)"></th><th style="width:44px;padding-right:0">จอ</th><th>บัญชี</th><th>โน้ต</th><th>กลุ่ม</th><th>สถานะ</th><th>เปิดล่าสุด</th><th></th></tr></thead>
+    <tbody id="accRows"><tr><td colspan="9" class="empty">กำลังโหลด…</td></tr></tbody>
   </table>
   <p class="hint">กด "เพิ่มบัญชี" แล้วล็อกอินในหน้าต่างที่เปิดขึ้น หน้าต่างจะปิดเองเมื่อล็อกอินสำเร็จ ข้อมูลล็อกอินเก็บเข้ารหัสไว้ในเครื่องนี้เท่านั้น ห้ามส่งไฟล์ accounts.json ให้ใคร</p>
 
@@ -110,8 +127,8 @@
     <span id="afkInfo" class="afkinfo"></span>
   </div>
   <table>
-    <thead><tr><th style="width:60px">จอ</th><th>PID</th><th>บัญชี</th><th class="num">หน่วยความจำ</th><th>สถานะ Event</th><th></th></tr></thead>
-    <tbody id="rows"><tr><td colspan="6" class="empty">กำลังโหลด…</td></tr></tbody>
+    <thead><tr><th style="width:60px">จอ</th><th>PID</th><th>บัญชี</th><th>กลุ่ม</th><th class="num">หน่วยความจำ</th><th>สถานะ Event</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="7" class="empty">กำลังโหลด…</td></tr></tbody>
   </table>
 
   <h3>บันทึก</h3>
@@ -188,8 +205,11 @@ function dragEnd() {
   if (!dragRow) return;
   dragRow.classList.remove('dragging'); dragRow.draggable = false;
   dragRow = null;
-  const ids = rowOrder();
-  if (ids.join() !== dragOrder) {
+  const vis = rowOrder();
+  if (vis.join() !== dragOrder) {
+    // ตอนดูเฉพาะกลุ่ม: สลับเฉพาะตำแหน่งของบัญชีที่เห็น บัญชีอื่นอยู่ที่เดิม
+    const visSet = new Set(vis), q = [...vis];
+    const ids = accList.map(id => visSet.has(id) ? q.shift() : id);
     savingOrder = true;
     api('/api/account/reorder', { userIds: ids }, true).finally(() => { savingOrder = false; refresh(); });
   }
@@ -228,6 +248,63 @@ function renderGames(games) {
     </div>`;
   }).join('');
   markGames();
+}
+
+// ---- กลุ่ม ----
+let groups = [], groupFilter = null, groupsJson = '', accList = [];
+const groupsOf = uid => groups.filter(g => g.userIds.includes(uid));
+async function createGroup() {
+  const name = prompt(selected.size ? `ชื่อกลุ่มใหม่ (ใส่บัญชีที่เลือกไว้ ${selected.size} บัญชีเข้ากลุ่มด้วย)` : 'ชื่อกลุ่มใหม่');
+  if (!name || !name.trim()) return;
+  const j = await api('/api/group/create', { name: name.trim(), userIds: [...selected] }, true);
+  if (j.ok) { groupFilter = j.id; toast(`สร้างกลุ่ม ${name.trim()} แล้ว`); refresh(); }
+}
+function renameGroup(ev, id) {
+  ev.stopPropagation();
+  const g = groups.find(g => g.id === id); if (!g) return;
+  const n = prompt('ตั้งชื่อกลุ่ม', g.name);
+  if (n && n.trim()) api('/api/group/rename', { id, name: n.trim() }, true);
+}
+function removeGroup(ev, id) {
+  ev.stopPropagation();
+  const g = groups.find(g => g.id === id);
+  if (g && confirm(`ลบกลุ่ม ${g.name}? (บัญชีในกลุ่มไม่ถูกลบ)`)) { if (groupFilter === id) groupFilter = null; api('/api/group/remove', { id }, true); }
+}
+function playGroup(ev, id) {
+  ev.stopPropagation();
+  const g = groups.find(g => g.id === id);
+  if (!g || !g.userIds.length) { toast('กลุ่มนี้ยังไม่มีบัญชี'); return; }
+  play(false, g.userIds);
+}
+function setGroupFilter(id) { groupFilter = id; selected.clear(); $('chkAll').checked = false; groupsJson = ''; refresh(); }
+function addToGroup(el) {
+  const uid = +el.dataset.id, v = el.value; el.value = '';
+  el.blur();
+  if (v === 'new') {
+    const name = prompt('ชื่อกลุ่มใหม่'); 
+    if (name && name.trim()) api('/api/group/create', { name: name.trim(), userIds: [uid] }, true);
+  } else if (v) api('/api/group/member', { id: +v, userIds: [uid], add: true }, true);
+}
+function leaveGroup(id, uid) { api('/api/group/member', { id, userIds: [uid], add: false }, true); }
+function groupCell(uid) {
+  const mine = groupsOf(uid), rest = groups.filter(g => !g.userIds.includes(uid));
+  return `<div class="gcell">${mine.map(g => `<span class="gchip">${esc(g.name)}<button onclick="leaveGroup(${g.id}, ${uid})" title="ถอนออกจากกลุ่ม ${esc(g.name)}">×</button></span>`).join('')}
+    <select class="grp-add" data-id="${uid}" onchange="addToGroup(this)" title="เพิ่มเข้ากลุ่ม">
+      <option value="">+ กลุ่ม</option>${rest.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}<option value="new">+ สร้างกลุ่มใหม่…</option>
+    </select></div>`;
+}
+function renderGroups(total) {
+  if (groupFilter !== null && !groups.some(g => g.id === groupFilter)) groupFilter = null;
+  const j = JSON.stringify([groups, groupFilter, total]);
+  if (j === groupsJson) return;
+  groupsJson = j;
+  $('groups').innerHTML = `<span class="gtab all ${groupFilter === null ? 'active' : ''}" onclick="setGroupFilter(null)">ทั้งหมด <span class="n">${total}</span></span>`
+    + groups.map(g => `<span class="gtab ${groupFilter === g.id ? 'active' : ''}" onclick="setGroupFilter(${g.id})" ondblclick="renameGroup(event, ${g.id})" title="คลิกเพื่อดูเฉพาะกลุ่มนี้ · ดับเบิลคลิกเพื่อเปลี่ยนชื่อ">
+        ${esc(g.name)} <span class="n">${g.userIds.length}</span>
+        <button onclick="playGroup(event, ${g.id})" title="เปิดทุกบัญชีในกลุ่มนี้">▶</button>
+        <button onclick="renameGroup(event, ${g.id})" title="เปลี่ยนชื่อ">✎</button>
+        <button class="x" onclick="removeGroup(event, ${g.id})" title="ลบกลุ่ม">×</button></span>`).join('')
+    + `<button onclick="createGroup()" title="สร้างกลุ่มใหม่ (ถ้าเลือกบัญชีไว้ จะใส่เข้ากลุ่มด้วย)">+ สร้างกลุ่ม</button>`;
 }
 
 function checkAll(on) { document.querySelectorAll('.acc-chk').forEach(c => { c.checked = on; on ? selected.add(+c.dataset.id) : selected.delete(+c.dataset.id); }); }
@@ -272,6 +349,9 @@ async function doRefresh() {
   auto = s.auto; $('auto').classList.toggle('on', auto);
   if (!targetLoaded) { $('target').value = s.target || ''; targetLoaded = true; }
   renderGames(s.games || []);
+  groups = s.groups || [];
+  renderGroups(s.accounts.length);
+  const pickingGroup = document.activeElement?.classList.contains('grp-add');
 
   const busy = !!s.queue;
   $('playSel').disabled = $('playAll').disabled = busy || !s.accounts.length;
@@ -285,14 +365,18 @@ async function doRefresh() {
   s.procs.forEach(p => { if (p.account && p.window) (running[p.account.userId] ||= []).push(p.pid); });
   const nRun = s.accounts.filter(a => running[a.userId]).length;
   $('accCount').textContent = s.accounts.length ? `${s.accounts.length} บัญชี${nRun ? ` · เปิดอยู่ ${nRun}` : ''}` : '';
-  if (!document.activeElement?.classList.contains('note') && !dragRow && !savingOrder) {
-    $('accRows').innerHTML = s.accounts.length ? s.accounts.map((a, i) => `
+  accList = s.accounts.map(a => a.userId);
+  const shown = s.accounts.map((a, i) => ({ ...a, slot: i + 1 }))
+    .filter(a => groupFilter === null || groups.find(g => g.id === groupFilter)?.userIds.includes(a.userId));
+  if (!document.activeElement?.classList.contains('note') && !pickingGroup && !dragRow && !savingOrder) {
+    $('accRows').innerHTML = shown.length ? shown.map(a => `
       <tr data-id="${a.userId}" ondragstart="dragStart(event)" ondragover="dragOver(event)" ondragend="dragEnd(event)">
         <td class="grip" title="ลากเพื่อสลับลำดับ" onmousedown="this.parentNode.draggable=true">⋮⋮</td>
         <td><input type="checkbox" class="chk acc-chk" data-id="${a.userId}" ${selected.has(a.userId) ? 'checked' : ''} onclick="pick(this)"></td>
-        <td style="padding-right:0"><span class="slot ${running[a.userId] ? 'on' : ''}" title="ลำดับจอ (ลากเพื่อเปลี่ยน)">#${i + 1}</span></td>
+        <td style="padding-right:0"><span class="slot ${running[a.userId] ? 'on' : ''}" title="ลำดับจอ (ลากเพื่อเปลี่ยน)">#${a.slot}</span></td>
         <td class="name"><b>${esc(a.displayName)}</b><small>@${esc(a.username)}</small></td>
         <td><input type="text" class="note" data-id="${a.userId}" value="${esc(a.note)}" placeholder="—" onchange="saveNote(this)"></td>
+        <td>${groupCell(a.userId)}</td>
         <td>${running[a.userId]
               ? `<span class="pill run">● เปิดอยู่</span><small class="pid">PID ${running[a.userId].join(', ')}</small>`
               : a.valid ? '<span class="pill ok">พร้อม</span>' : '<span class="pill bad">ต้องล็อกอินใหม่</span>'}</td>
@@ -305,7 +389,7 @@ async function doRefresh() {
           <button class="danger" onclick="removeAcc(${a.userId}, '${esc(a.username)}')">ลบ</button>
         </div></td>
       </tr>`).join('')
-      : '<tr><td colspan="8" class="empty">ยังไม่มีบัญชี — กด "+ เพิ่มบัญชี"</td></tr>';
+      : `<tr><td colspan="9" class="empty">${s.accounts.length ? 'กลุ่มนี้ยังไม่มีบัญชี — เพิ่มได้จากช่อง "+ กลุ่ม" ในแท็บ ทั้งหมด' : 'ยังไม่มีบัญชี — กด "+ เพิ่มบัญชี"'}</td></tr>`;
   }
 
   renderAfk(s.afk);
@@ -318,17 +402,18 @@ async function doRefresh() {
   // จอที่เปิดอยู่
   const nWin = s.procs.filter(p => p.window).length, nBg = s.procs.length - nWin;
   $('procCount').textContent = s.procs.length ? `${nWin} จอ${nBg ? ` · เบื้องหลัง ${nBg} โปรเซส` : ''}` : '';
-  $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
+  if (!pickingGroup) $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
     <tr class="${p.window ? '' : 'bg'}" title="${p.window ? '' : 'โปรเซสที่ Roblox ทิ้งไว้เบื้องหลังหลังปิดจอ ไม่มีหน้าต่าง กดปิดจอเพื่อปิดโปรเซสนี้ได้'}"><td>${!p.window ? '<span class="slot">–</span>' : p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
     <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
+    <td>${p.account ? groupCell(p.account.userId) : ''}</td>
     <td class="num">${esc(p.memory)}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
     <td><div class="acts">
       ${p.event ? `<button onclick="api('/api/close',{pid:${p.pid}})">ปิด Event</button>` : ''}
       ${p.window ? `<button onclick="focusPid(${p.pid})">แสดงจอ</button>` : ''}
       <button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>
     </div></td></tr>`).join('')
-    : '<tr><td colspan="6" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
+    : '<tr><td colspan="7" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
 
   $('log').textContent = s.log.join('\n') || '—';
 }
