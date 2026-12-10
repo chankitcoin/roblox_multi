@@ -240,6 +240,18 @@ def launch_one(user_id, target, wait=True, force=False):
         if msg:
             raise UpdatePending(msg)
     before = {p["pid"] for p in hc.list_roblox()}
+    # โปรเซสเบื้องหลังที่ Roblox ทิ้งไว้หลังปิดจอ (โหมด tray ไม่มีหน้าต่าง) จะดักลิงก์เปิดเกมไปเปิดเอง
+    # แล้วล็อกอินไม่ผ่าน (Authentication Failed 403) — ปิดทิ้งก่อน ให้ Roblox เปิดจอใหม่จริงๆ
+    bg = before - set(window_util.main_windows(list(before)))
+    if bg:
+        for pid in bg:
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+        log(f"ปิดโปรเซส Roblox เบื้องหลังที่ไม่มีจอ {len(bg)} ตัว (PID {', '.join(map(str, sorted(bg)))}) ก่อนเปิดเกม")
+        for _ in range(10):
+            if not bg & {p["pid"] for p in hc.list_roblox()}:
+                break
+            time.sleep(0.3)
+        before = {p["pid"] for p in hc.list_roblox()}
     # ให้จอเดิมทุกจอถูกปิด Event ก่อน ไม่งั้นจอใหม่จะไปรวมกับจอเก่า
     for pid in before - done_pids:
         try:
@@ -271,9 +283,11 @@ def launch_one(user_id, target, wait=True, force=False):
                     close_pid(pid)
                 except Exception:
                     pass
-        if new and new <= done_pids:
-            log(f"{name}: เปิดแล้ว (PID {', '.join(map(str, new))})")
-            minimize_launched(name, sorted(new))
+        # นับว่าเปิดแล้วเมื่อมีหน้าต่างจริง (โปรเซส tray ที่ Roblox สร้างใหม่ไม่มีหน้าต่าง ไม่ใช่จอเกม)
+        shown = sorted(window_util.main_windows(list(new))) if new and new <= done_pids else []
+        if shown:
+            log(f"{name}: เปิดแล้ว (PID {', '.join(map(str, shown))})")
+            minimize_launched(name, shown)
             return
     log(f"{name}: ไม่เห็นจอใหม่ภายใน 60 วินาที")
 
