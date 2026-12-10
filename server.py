@@ -240,18 +240,8 @@ def launch_one(user_id, target, wait=True, force=False):
         if msg:
             raise UpdatePending(msg)
     before = {p["pid"] for p in hc.list_roblox()}
-    # โปรเซสเบื้องหลังที่ Roblox ทิ้งไว้หลังปิดจอ (โหมด tray ไม่มีหน้าต่าง) จะดักลิงก์เปิดเกมไปเปิดเอง
-    # แล้วล็อกอินไม่ผ่าน (Authentication Failed 403) — ปิดทิ้งก่อน ให้ Roblox เปิดจอใหม่จริงๆ
-    bg = before - set(window_util.main_windows(list(before)))
-    if bg:
-        for pid in bg:
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
-        log(f"ปิดโปรเซส Roblox เบื้องหลังที่ไม่มีจอ {len(bg)} ตัว (PID {', '.join(map(str, sorted(bg)))}) ก่อนเปิดเกม")
-        for _ in range(10):
-            if not bg & {p["pid"] for p in hc.list_roblox()}:
-                break
-            time.sleep(0.3)
-        before = {p["pid"] for p in hc.list_roblox()}
+    # อย่าปิดโปรเซสเบื้องหลัง (โหมด tray) ของ Roblox เอง: ถ้าปิดทิ้ง Roblox จะยังคิดว่ามีอยู่
+    # แล้วจอใหม่ crash ทันที (log: "NoReload with Tray only" ... error 1400) จนกว่าจะปิด Roblox ทุกจอ
     # ให้จอเดิมทุกจอถูกปิด Event ก่อน ไม่งั้นจอใหม่จะไปรวมกับจอเก่า
     for pid in before - done_pids:
         try:
