@@ -259,13 +259,61 @@ def game_info(place_id):
     return info
 
 
+def _player_command():
+    """คำสั่งที่ Windows ใช้เปิดลิงก์ roblox-player: (เช่น "...\\RobloxPlayerBeta.exe" %1) — None ถ้าอ่านไม่ได้"""
+    import winreg
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, r"Software\Classes\roblox-player\shell\open\command") as k:
+                cmd = winreg.QueryValue(k, None)
+        except OSError:
+            continue
+        m = re.match(r'\s*"([^"]+)"\s*(.*)$', cmd or "")
+        if m and os.path.exists(m.group(1)) and "%1" in m.group(2):
+            return m.group(1), m.group(2)
+    return None
+
+
+def _open_uri(uri):
+    """เปิดลิงก์ roblox-player: โดยเรียก exe ตรงๆ ตามคำสั่งใน registry
+    เร็วกว่า os.startfile ราว 5 วินาทีต่อจอ (ผ่าน shell ของ Windows ช้ากว่ากว่าโปรเซสจะเริ่ม)"""
+    cmd = _player_command()
+    if not cmd:
+        return os.startfile(uri)
+    exe, args = cmd
+    import subprocess
+    # DETACHED + NEW_PROCESS_GROUP: ปิดหน้าต่าง start.bat แล้วจอ Roblox ไม่ปิดตาม
+    subprocess.Popen(f'"{exe}" {args.replace("%1", uri)}', cwd=os.path.dirname(exe), close_fds=True,
+                     creationflags=0x00000008 | 0x00000200)
+
+
+_prefetched = {}  # {user_id: (เวลา, target, ticket)} ตั๋วที่ขอไว้ล่วงหน้าระหว่างรอจอก่อนหน้า
+PREFETCH_MAX_AGE = 30  # ตั๋วเข้าเกมมีอายุสั้น ใช้เฉพาะที่เพิ่งขอมา
+
+
+def prefetch(user_id, target):
+    """ขอตั๋วเข้าเกม (และแปลงลิงก์เกม) ไว้ก่อน ระหว่างที่จอก่อนหน้ายังโหลดอยู่ พอถึงคิวจะเปิดได้ทันที
+    ขอไม่ได้ก็ไม่เป็นไร ตอนเปิดจริงจะขอใหม่ตามปกติ"""
+    try:
+        with _lock:
+            cookie = _dec(_get(user_id)["cookie"])
+        parse_target(target, cookie)
+        _prefetched[user_id] = (time.time(), target, _auth_ticket(cookie))
+    except Exception:
+        pass
+
+
 def launch(user_id, target):
     with _lock:
         acc = _get(user_id)
         cookie = _dec(acc["cookie"])
     place_id, link_code = parse_target(target, cookie)
+    pre = _prefetched.pop(user_id, None)
     try:
-        ticket = _auth_ticket(cookie)
+        if pre and pre[1] == target and time.time() - pre[0] < PREFETCH_MAX_AGE:
+            ticket = pre[2]
+        else:
+            ticket = _auth_ticket(cookie)
     except Exception:
         st, _ = session_status(cookie)
         if st == "moderated":
@@ -288,7 +336,7 @@ def launch(user_id, target):
            f"+browsertrackerid:{btid}"
            "+robloxLocale:th_th+gameLocale:th_th+channel:+LaunchExp:InApp")
     _remember_tracker(btid, user_id)
-    os.startfile(uri)
+    _open_uri(uri)
     update_account(user_id, lastLaunch=time.strftime("%Y-%m-%d %H:%M"), valid=True, moderated=False)
     return acc["username"]
 

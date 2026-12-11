@@ -21,10 +21,30 @@ MUTEX_NAME = "ROBLOX_singletonMutex"
 WAIT_OBJECT_0, WAIT_ABANDONED, WAIT_TIMEOUT = 0x0, 0x80, 0x102
 
 state = {"held": False, "since": None, "error": None}
+_handle = {"h": None}
+
+ntdll = ctypes.WinDLL("ntdll")
+
+
+class _CLIENT_ID(ctypes.Structure):
+    _fields_ = [("pid", ctypes.c_size_t), ("tid", ctypes.c_size_t)]
+
+
+def owner_pid():
+    """PID ของโปรเซสที่ถือ Mutex อยู่ (None ถ้าไม่มีใครถือ/ถามไม่ได้)
+    ใช้บอกผู้ใช้ว่าจอไหนแย่ง Mutex ไป: ปิดแค่จอนั้นจอเดียว เราก็ได้ Mutex คืน"""
+    h = _handle["h"]
+    if not h:
+        return None
+    cid, ret = _CLIENT_ID(), ctypes.c_ulong()
+    # MutantOwnerInformation = 1 (มีตั้งแต่ Windows 10)
+    if ntdll.NtQueryMutant(wt.HANDLE(h), 1, ctypes.byref(cid), ctypes.sizeof(cid), ctypes.byref(ret)) != 0:
+        return None
+    return cid.pid or None
 
 
 def _worker():
-    h = k32.CreateMutexW(None, False, MUTEX_NAME)
+    h = _handle["h"] = k32.CreateMutexW(None, False, MUTEX_NAME)
     if not h:
         state["error"] = f"CreateMutex ล้มเหลว (error {ctypes.get_last_error()})"
         return

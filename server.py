@@ -33,8 +33,13 @@ def log(msg):
     print(msg)
 
 
+close_lock = threading.Lock()
+
+
 def close_pid(pid):
-    closed = hc.close_singleton(pid)
+    # ทีละเธรด: ถ้าสองเธรดปิด handle เดียวกัน handle นั้นอาจถูก Roblox เอาไปใช้ใหม่แล้วโดนปิดผิดตัว
+    with close_lock:
+        closed = hc.close_singleton(pid)
     if closed:
         done_pids.add(pid)
         log(f"PID {pid}: ปิด {closed[0]['name'].split(chr(92))[-1]} แล้ว")
@@ -199,6 +204,24 @@ def launcher_version():
     return None
 
 
+def _installed_newer(launcher, latest):
+    """ตัวที่ลิงก์เปิดติดตั้งทีหลังเวอร์ชันที่เว็บ Roblox บอก = Roblox อัปเดตเสร็จแล้ว แต่เว็บยังบอกเวอร์ชันเก่า
+    (เคยเจอ: อัปเดตลงเครื่องระหว่างเปิดจอ แล้วโปรแกรมหยุดคิวเพราะคิดว่าต้องอัปเดต) เปิดได้เลยไม่มีจอถูกปิด"""
+    if not launcher:
+        return False
+    roots = [os.path.expandvars(r"%LOCALAPPDATA%\Roblox\Versions"), r"C:\Program Files (x86)\Roblox\Versions",
+             r"C:\Program Files\Roblox\Versions"]
+
+    def created(v):
+        for r in roots:
+            exe = os.path.join(r, v, "RobloxPlayerBeta.exe")
+            if os.path.exists(exe):
+                return os.path.getctime(exe)
+        return None
+    a, b = created(launcher), created(latest)
+    return a is not None and (b is None or a > b)
+
+
 def update_blocker():
     """ถ้าเปิดจอใหม่แล้ว Roblox จะต้องอัปเดตก่อน (ตัวที่ลิงก์เปิดไม่ใช่เวอร์ชันล่าสุด) และมีจอเปิดอยู่ คืนข้อความเตือน
     — ตัวอัปเดตของ Roblox จะปิดจอที่เปิดอยู่ทั้งหมด
@@ -213,7 +236,7 @@ def update_blocker():
                 for p in hc.list_roblox()}
         launcher = latest if not vers - {latest, None} else None
     n = len(hc.list_roblox())
-    if launcher != latest and n:
+    if launcher != latest and n and not _installed_newer(launcher, latest):
         return (f"Roblox มีอัปเดตใหม่ ({latest}) — ถ้าเปิดจอใหม่ตอนนี้ ตัวอัปเดตของ Roblox จะปิดจอที่เปิดอยู่ทั้ง {n} จอ "
                 f"ให้ปิดทุกจอแล้วเปิดใหม่ หรือกดเปิดต่อถ้ายอมให้จอเดิมปิด")
     return None
@@ -289,71 +312,181 @@ def minimize_launched(name, pids, user_id=None):
             log(f"{name}: {what}ไม่ได้ ({ex})")
 
 
-def launch_one(user_id, target, wait=True, force=False):
-    """เปิดบัญชีเดียว แล้วรอจนจอใหม่ขึ้นและปิด Event ได้ ก่อนเปิดจอถัดไป"""
+PARALLEL = 4  # เปิดพร้อมกันได้สูงสุดกี่จอ (จอที่ยังโหลดอยู่)
+# Roblox เช็คว่ามีจออื่นไหมตอนโปรเซสเพิ่งเริ่ม (~0.3 วินาที) แต่สร้าง ROBLOX_singletonEvent ราว 6 วินาทีหลังเริ่ม
+# จึงปล่อยจอถัดไปได้ ถ้าทุกจอที่ยังไม่ถูกปิด Event อายุยังน้อยกว่า SAFE_AGE (ยังไม่สร้าง Event = ไม่มีที่ให้จอใหม่ไปรวม)
+SAFE_AGE = 4.0
+LAUNCH_GAP = 1.2  # เว้นระยะระหว่างจอ ไม่ให้ Roblox เริ่มพร้อมกันเป๊ะ
+_first_seen = {}
+_last_launch = [0.0]
+
+
+def _pid_owner(pid):
+    acc = account_for_pid(pid)
+    return acc["userId"] if acc else None
+
+
+def _wait_safe_to_launch(timeout=30):
+    """รอจนเปิดจอใหม่ได้อย่างปลอดภัย: ทุกจอที่เพิ่งเปิดถูกปิด Event แล้ว หรือยังเด็กเกินกว่าจะมี Event"""
+    end = time.time() + timeout
+    while True:
+        now = time.time()
+        alive = {p["pid"] for p in hc.list_roblox()}
+        for pid in list(_first_seen):
+            if pid not in alive:
+                del _first_seen[pid]
+        for pid in alive:
+            _first_seen.setdefault(pid, now)
+        for pid in alive - done_pids:
+            try:
+                close_pid(pid)
+            except Exception:
+                pass
+        # โปรเซสเก่าที่ไม่มี Event เลย (เช่นโหมด tray) ไม่ต้องรอ: ไม่มีที่ให้จอใหม่ไปรวม
+        risky = [pid for pid in alive - done_pids if SAFE_AGE <= now - _first_seen[pid] < 30]
+        if not risky and now - _last_launch[0] >= LAUNCH_GAP:
+            return alive
+        if now > end:
+            return alive
+        time.sleep(0.2)
+
+
+def launch_one(user_id, target, force=False):
+    """ขั้นที่ 1 (ทำทีละบัญชี): รอจนปลอดภัย ส่งคำสั่งเปิดเกม แล้วรอจนเห็นโปรเซสใหม่
+    คืน dict สำหรับขั้นที่ 2 (wait_window) หรือ None ถ้าไม่มีโปรเซสใหม่เลย"""
     if not force:
         msg = update_blocker()
         if msg:
             raise UpdatePending(msg)
-    before = {p["pid"] for p in hc.list_roblox()}
     # อย่าปิดโปรเซสเบื้องหลัง (โหมด tray) ของ Roblox เอง: ถ้าปิดทิ้ง Roblox จะยังคิดว่ามีอยู่
     # แล้วจอใหม่ crash ทันที (log: "NoReload with Tray only" ... error 1400) จนกว่าจะปิด Roblox ทุกจอ
-    # ให้จอเดิมทุกจอถูกปิด Event ก่อน ไม่งั้นจอใหม่จะไปรวมกับจอเก่า
-    for pid in before - done_pids:
-        try:
-            close_pid(pid)
-        except Exception:
-            pass
-    # จอที่ไม่รู้บัญชี เช่น Roblox ที่ Windows เปิดเองตอนเข้าเครื่อง (--launch-to-tray)
-    # ลิงก์เปิดเกมอาจถูกส่งเข้าโปรเซสนี้แทนการเปิดจอใหม่
-    unknown = [pid for pid in before if account_for_pid(pid) is None]
+    before = _wait_safe_to_launch()
+    # โปรเซสเดิมที่ยังไม่มีหน้าต่าง (โหมด tray / Roblox ที่ Windows เปิดเองตอนเข้าเครื่อง)
+    # Roblox อาจส่งเกมเข้าโปรเซสนี้แทนการเปิดจอใหม่
+    windowless = {pid for pid in before - set(window_util.main_windows(list(before))) if _pid_owner(pid) is None}
     # ให้จอใหม่เปิดเป็นจอเล็กในช่องของมันตั้งแต่แรก (ไม่ขึ้นเต็มจอก่อนแล้วค่อยย่อ)
     try:
         set_start_window(layout_rect(user_id) if small_window_setting()["enabled"] else None)
     except Exception as ex:
         log(f"ตั้งค่าขนาดจอของ Roblox ไม่ได้ ({ex})")
     name = accounts.launch(user_id, target)
+    start = _last_launch[0] = time.time()
     log(f"{name}: กำลังเปิดเกม")
-    if not wait:
-        return
-    start = time.time()
-    deadline = start + 60
-    while time.time() < deadline:
-        time.sleep(1.5)
-        alive = {p["pid"] for p in hc.list_roblox()}
-        new = alive - before
-        still_unknown = [pid for pid in unknown if pid in alive]
-        if not new and len(still_unknown) == 1 and time.time() - start > 15:
-            remember_pid(still_unknown[0], user_id)
-            log(f"{name}: เกมเปิดในจอ Roblox ที่เปิดค้างไว้ (PID {still_unknown[0]}) — ผูกจอนี้กับบัญชีแล้ว")
-            minimize_launched(name, still_unknown[:1], user_id)
-            return
-        for pid in new:
+    job = {"uid": user_id, "name": name, "before": before, "windowless": windowless, "start": start}
+    while time.time() - start < 20:
+        time.sleep(0.2)
+        new = {p["pid"] for p in hc.list_roblox()} - before
+        if new:
+            now = time.time()
+            for pid in new:
+                _first_seen.setdefault(pid, now)
+            return job
+        # Roblox ส่งเกมเข้าโปรเซสที่ค้างอยู่โดยไม่สร้างโปรเซสใหม่
+        if windowless and window_util.main_windows(list(windowless)):
+            return job
+    log(f"{name}: ไม่เห็นโปรเซสใหม่ภายใน 20 วินาที")
+    return None
+
+
+def wait_window(job):
+    """ขั้นที่ 2 (ทำพร้อมกันได้หลายจอ): รอหน้าต่างของบัญชีนี้ขึ้น แล้วย่อ/พับจอ คืน True ถ้าขึ้น"""
+    uid, name, start = job["uid"], job["name"], job["start"]
+    last_alive = time.time()
+    while True:
+        time.sleep(0.5)
+        now = time.time()
+        new = {p["pid"] for p in hc.list_roblox()} - job["before"]
+        mine = [pid for pid in new if _pid_owner(pid) == uid]
+        if mine:
+            last_alive = now
+        for pid in mine:
             if pid not in done_pids:
                 try:
                     close_pid(pid)
                 except Exception:
                     pass
-        # นับว่าเปิดแล้วเมื่อมีหน้าต่างจริง (โปรเซส tray ที่ Roblox สร้างใหม่ไม่มีหน้าต่าง ไม่ใช่จอเกม)
-        shown = sorted(window_util.main_windows(list(new))) if new and new <= done_pids else []
+        wins = window_util.main_windows(mine + list(job["windowless"]))
+        shown = sorted(pid for pid in wins if pid in mine)
+        if not shown:
+            handed = sorted(pid for pid in wins if pid in job["windowless"] and _pid_owner(pid) is None)
+            if handed:
+                remember_pid(handed[0], uid)
+                log(f"{name}: เกมเปิดในโปรเซส Roblox ที่ค้างอยู่ (PID {handed[0]}) — ผูกจอนี้กับบัญชีแล้ว")
+                shown = handed[:1]
         if shown:
-            log(f"{name}: เปิดแล้ว (PID {', '.join(map(str, shown))})")
-            minimize_launched(name, shown, user_id)
-            return
-    log(f"{name}: ไม่เห็นจอใหม่ภายใน 60 วินาที")
+            log(f"{name}: เปิดแล้วใน {now - start:.0f} วินาที (PID {', '.join(map(str, shown))})")
+            minimize_launched(name, shown, uid)
+            return True
+        # โปรเซสของบัญชีนี้หายไปหมด 15 วินาที = แครช / เครื่องหนักหน้าต่างขึ้นช้า รอได้ถึง 90 วินาที
+        if now - last_alive > 15 or now - start > 90:
+            log(f"{name}: ไม่เห็นจอใหม่ภายใน {now - start:.0f} วินาที")
+            return False
+
+
+def _has_window(uid):
+    pids = [p["pid"] for p in hc.list_roblox()]
+    return any(_pid_owner(pid) == uid for pid in window_util.main_windows(pids))
 
 
 def run_queue(user_ids, target, force=False):
+    """เปิดทีละบัญชีต่อเนื่อง: ปล่อยจอถัดไปทันทีที่จอก่อนหน้าปิด Event แล้ว
+    ให้มีจอที่กำลังโหลดพร้อมกันไม่เกิน PARALLEL จอ จอไหนไม่ขึ้นลองใหม่ให้อีก 1 ครั้ง"""
+    slots = threading.Semaphore(PARALLEL)
+    pending = [(uid, 0) for uid in user_ids]
+    retry = []  # บัญชีที่ไม่ขึ้น รอลองใหม่ (เติมจากเธรดขั้นที่ 2)
+    workers = []
+    done = 0
+    total = len(user_ids)
+
+    def finish(job, tries):
+        try:
+            ok = wait_window(job)
+            if not ok and tries == 0 and not _has_window(job["uid"]):
+                retry.append(job["uid"])
+        finally:
+            slots.release()
+
     try:
-        for i, uid in enumerate(user_ids):
-            state["queue"] = f"{i + 1}/{len(user_ids)}"
+        while pending or retry or any(t.is_alive() for t in workers):
+            if not pending and retry:
+                pending.append((retry.pop(0), 1))
+            if not pending:
+                time.sleep(0.3)
+                continue
+            uid, tries = pending.pop(0)
+            slots.acquire()  # รอให้มีช่องว่าง (จอที่กำลังโหลดไม่เกิน PARALLEL)
+            msg = mutex_blocker()
+            if msg:
+                slots.release()
+                log(f"หยุดเปิดต่อ: {msg}")
+                break
+            if tries:
+                log(f"บัญชี {uid}: ลองเปิดใหม่อีกครั้ง")
+            else:
+                done += 1
+                state["queue"] = f"{done}/{total}"
+            if pending:  # ขอตั๋วของจอถัดไปไว้ระหว่างรอจอนี้ (ประหยัด ~1 วินาทีต่อจอ)
+                threading.Thread(target=accounts.prefetch, args=(pending[0][0], target), daemon=True).start()
             try:
-                launch_one(uid, target, force=force)
+                job = launch_one(uid, target, force=force)
             except UpdatePending as ex:
+                slots.release()
                 log(f"หยุดเปิดต่อ: {ex}")
                 break
             except Exception as ex:
+                slots.release()
                 log(f"บัญชี {uid}: {ex}")
+                continue
+            if job is None:
+                slots.release()
+                if tries == 0 and not _has_window(uid):
+                    retry.append(uid)
+                continue
+            t = threading.Thread(target=finish, args=(job, tries), daemon=True)
+            t.start()
+            workers.append(t)
+        for t in workers:
+            t.join()
     finally:
         state["queue"] = None
 
@@ -399,9 +532,39 @@ def status():
         return {"auto": state["auto"], "procs": procs, "log": list(state["log"][:30]), "exe": roblox_exe(),
                 "accounts": accounts.list_accounts(), "login": dict(accounts.login_state),
                 "queue": state["queue"], "target": load_settings().get("target", ""),
-                "games": load_settings().get("games", []), "mutex": dict(mutex_guard.state),
+                "games": load_settings().get("games", []), "mutex": mutex_status(procs),
                 "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
                 "groups": list_groups(), "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES}
+
+
+def mutex_owner(procs=None):
+    """จอ Roblox ที่แย่ง Mutex ไปถือ (เกิดเมื่อรีสตาร์ทโปรแกรมนี้ตอนที่ยังมีจอเปิดค้าง)
+    ระหว่างนั้น Roblox จะส่งการเปิดจอใหม่ไปให้จอนั้นแทน จอใหม่จึงไม่ขึ้นหรือแครช"""
+    if mutex_guard.state["held"]:
+        return None
+    pid = mutex_guard.owner_pid()
+    if not pid:
+        return None
+    acc = account_for_pid(pid)
+    slot = next((p["slot"] for p in procs or [] if p["pid"] == pid), None)
+    if slot is None and acc:
+        slot = account_slots().get(acc["userId"])
+    return {"pid": pid, "slot": slot, "username": acc["username"] if acc else None,
+            "window": pid in window_util.main_windows([pid])}
+
+
+def mutex_status(procs=None):
+    return {**mutex_guard.state, "owner": mutex_owner(procs)}
+
+
+def mutex_blocker():
+    o = mutex_owner()
+    if not o:
+        return None
+    who = f"จอ #{o['slot']} " if o["slot"] else ""
+    who += o["username"] or f"PID {o['pid']}"
+    return (f"เปิดจอใหม่ไม่ได้: {who} ถือ Mutex ของ Roblox อยู่ (เกิดจากรีสตาร์ทโปรแกรมตอนยังมีจอเปิด) "
+            f"ปิดจอนั้นจอเดียวก่อน — กดปุ่ม \"ปิดจอที่ถือ Mutex\" ด้านบน")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -567,6 +730,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/play":
                 if state["queue"]:
                     return self._json({"error": "กำลังเปิดบัญชีอื่นอยู่ รอสักครู่"}, 409)
+                msg = mutex_blocker()
+                if msg:
+                    return self._json({"error": msg, "mutexBlocked": True}, 409)
                 target = (data.get("target") or load_settings().get("target", "")).strip()
                 accounts.parse_target(target)
                 save_settings({**load_settings(), "target": target})

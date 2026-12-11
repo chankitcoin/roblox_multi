@@ -45,6 +45,8 @@
   #log { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font:12.5px/1.7 Consolas, monospace; color:var(--dim); max-height:220px; overflow:auto; white-space:pre-wrap; margin:0; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--card); border:1px solid var(--line); padding:8px 16px; border-radius:8px; opacity:0; transition:.2s; pointer-events:none; }
   #toast.show { opacity:1; }
+  .mutexwarn { background:#f5a52418; border:1px solid #f5a52466; color:var(--warn); border-radius:8px; padding:10px 12px; margin:0 0 10px; font-size:13px; line-height:1.7; }
+  .mutexwarn b { color:var(--text); } .mutexwarn button { margin-left:8px; }
   .games { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }
   .game { display:flex; align-items:center; gap:8px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:5px 6px 5px 5px; cursor:pointer; max-width:280px; }
   .game:hover { border-color:#3a4150; }
@@ -104,6 +106,7 @@
     <select id="smallSize" class="sizesel" onchange="api('/api/smallwindow', { size: this.value }, true)" title="ขนาดจอเล็ก"></select>
     <div id="minimize" class="toggle" style="margin-left:0" onclick="toggleMinimize()" title="เมื่อจอเกมเปิดสำเร็จ พับจอลงก่อนเปิดจอถัดไป"><div class="sw"></div><span>พับจอหลังเปิด</span></div>
   </div>
+  <div id="mutexWarn" class="mutexwarn" style="display:none"></div>
   <div class="games" id="games"></div>
   <div class="groups" id="groups"></div>
   <p class="status" id="accStatus"></p>
@@ -197,6 +200,9 @@ function killAcc(id, name) {
   pids.forEach(pid => api('/api/kill', { pid }, true));
 }
 
+function killOwner(pid, name) {
+  if (confirm(`ปิดจอ Roblox ของ ${name} (PID ${pid}) จอเดียว เพื่อให้เปิดจอใหม่ได้?`)) api('/api/kill', { pid });
+}
 async function killAll() {
   const n = $('procCount').textContent;
   if (!n) return toast('ยังไม่มี Roblox เปิดอยู่');
@@ -441,6 +447,13 @@ async function doRefresh() {
   if (m.error) { me.className = 'pill bad'; me.textContent = 'Mutex: ' + m.error; me.title = ''; }
   else if (m.held) { me.className = 'pill ok'; me.textContent = `🛡 กันจอปิดต่อกัน: ทำงาน (ตั้งแต่ ${m.since})`; me.title = 'โปรแกรมถือ ROBLOX_singletonMutex ไว้ จอ Roblox จะไม่ปิดต่อกันเป็นทอดๆ'; }
   else { me.className = 'pill warn'; me.textContent = '🛡 กันจอปิดต่อกัน: รอ'; me.title = 'มีจอ Roblox เป็นจอหลักอยู่ จะเริ่มทำงานเมื่อจอนั้นปิด (ปิดจอ Roblox ทั้งหมดแล้วเปิดใหม่จะเริ่มทันที)'; }
+  const o = !m.held && m.owner, mw = $('mutexWarn');
+  mw.style.display = o ? '' : 'none';
+  if (o) {
+    const who = `${o.slot ? `จอ #${o.slot} ` : ''}${o.username ? esc(o.username) : `PID ${o.pid}`}${o.window ? '' : ' (โปรเซสเบื้องหลัง)'}`;
+    mw.innerHTML = `⚠ เปิดจอใหม่ไม่ได้ตอนนี้: <b>${who}</b> แย่ง Mutex ของ Roblox ไปถือ (เกิดจากรีสตาร์ทโปรแกรมตอนยังมีจอเปิดอยู่) ปิดจอนี้จอเดียวแล้วจะเปิดจอใหม่ได้ตามปกติ
+      <button class="danger" onclick="killOwner(${o.pid}, '${esc(o.username || 'PID ' + o.pid)}')">ปิดจอที่ถือ Mutex</button>`;
+  }
 
   // จอที่เปิดอยู่
   const nWin = s.procs.filter(p => p.window).length, nBg = s.procs.length - nWin;
