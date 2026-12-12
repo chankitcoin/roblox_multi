@@ -414,7 +414,7 @@ async function doRefresh() {
   $('playSel').disabled = $('playAll').disabled = busy || !s.accounts.length;
   $('addBtn').disabled = s.login.running;
   $('cancelBtn').style.display = s.login.running ? '' : 'none';
-  $('accStatus').textContent = busy ? `กำลังเปิดบัญชี ${s.queue} — รอให้แต่ละจอขึ้นก่อนเปิดจอถัดไป` : (s.login.running || s.login.message ? s.login.message : '');
+  $('accStatus').textContent = busy ? (s.waitVerify ? `⚠ หยุดรอยืนยันตัวตน ${esc(s.waitVerify)} (${s.queue}) — ยืนยันในจอนั้นแล้วกดเข้าเกม คิวจะเปิดบัญชีถัดไปต่อเอง (หรือปิดจอนั้นเพื่อข้าม)` : `กำลังเปิดบัญชี ${s.queue} — รอให้แต่ละจอขึ้นก่อนเปิดจอถัดไป`) : (s.login.running || s.login.message ? s.login.message : '');
 
   // บัญชี (ไม่วาดใหม่ขณะกำลังพิมพ์โน้ต)
   running = {};

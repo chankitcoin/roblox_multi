@@ -21,7 +21,7 @@ HOST, PORT = "127.0.0.1", 8787
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
 
-state = {"auto": True, "log": [], "queue": None}
+state = {"auto": True, "log": [], "queue": None, "waitVerify": None}
 # เพิ่มทุกครั้งที่กด ปิดทุกจอ: คิวที่เริ่มก่อนหน้านั้นต้องหยุด ไม่เปิดจอใหม่ขึ้นมาอีก
 queue_gen = [0]
 
@@ -661,10 +661,14 @@ def verify_identity(job, timeout=90):
                 for pid in job.get("shown", []):
                     window_util.focus(pid)
             else:
-                log(f"{job['name']}: Roblox ขอยืนยันตัวตน (Challenge) ก่อนเข้าเกม — พับจอนี้ไว้ "
-                    f"(ถ้ามีบัญชีอื่นเปิดต่อ จอนี้จะถูกปิด) กดปุ่ม ยืนยันตัวตน เพื่อเปิดจอเดียวมายืนยัน")
+                # คิวหยุดรอจอนี้ (_wait_challenge_verified): ดึงจอขึ้นมาให้ยืนยัน
+                verifying.update(uid=job["uid"], name=job["name"])
+                log(f"{job['name']}: Roblox ขอยืนยันตัวตน (Challenge) ก่อนเข้าเกม — ยืนยันในจอนี้แล้วกดเข้าเกม")
                 for pid in job.get("shown", []):
-                    window_util.show_many([pid], False)
+                    try:
+                        window_util.focus(pid)
+                    except Exception:
+                        pass
             threading.Thread(target=_watch_challenged, args=(job, path), daemon=True).start()
             return False
         if st == "ok":
@@ -711,7 +715,29 @@ def _wait_safe_to_launch(timeout=30):
         time.sleep(0.2)
 
 
-def launch_one(user_id, target, force=False, verify=False, gen=None):
+def _wait_challenge_verified(qid, gen):
+    """จอในคิวเดียวกันที่ Roblox ขอยืนยันตัวตน: หยุดคิวรอจนผู้ใช้ยืนยันผ่าน (log มีไอดีแล้ว) หรือปิดจอนั้นไป
+    ห้ามเปิดบัญชีถัดไประหว่างรอ: ทุกจอใช้คุกกี้ร่วมกัน จอที่รอยืนยันจะกลายเป็นไอดีของบัญชีถัดไป"""
+    told = set()
+    while True:
+        waiting = [j for j in list(_recent_jobs) if j.get("qid") is qid and j.get("log") and not j.get("closed")
+                   and _join_result(j["log"])[0] == "challenge" and _alive_for(j["uid"])]
+        if not waiting:
+            state["waitVerify"] = None
+            return
+        if gen is not None and gen != queue_gen[0]:
+            state["waitVerify"] = None
+            raise QueueCancelled()
+        j = waiting[0]
+        state["waitVerify"] = j["name"]
+        if j["uid"] not in told:
+            told.add(j["uid"])
+            log(f"{j['name']}: หยุดคิวรอยืนยันตัวตน — ยืนยันในจอนั้นแล้วกดเข้าเกม จะเปิดบัญชีถัดไปต่อให้เอง "
+                f"(ถ้าไม่ยืนยัน ปิดจอนั้นแล้วคิวจะเปิดต่อ)")
+        time.sleep(1)
+
+
+def launch_one(user_id, target, force=False, verify=False, gen=None, qid=None):
     """ขั้นที่ 1 (ทำทีละบัญชี): รอจนปลอดภัย ส่งคำสั่งเปิดเกม แล้วรอจนเห็นโปรเซสใหม่
     คืน dict สำหรับขั้นที่ 2 (wait_window) หรือ None ถ้าไม่มีโปรเซสใหม่เลย"""
     if stuck["since"]:
@@ -736,6 +762,10 @@ def launch_one(user_id, target, force=False, verify=False, gen=None):
         set_start_window(layout_rect(user_id) if small_window_setting()["enabled"] else None)
     except Exception as ex:
         log(f"ตั้งค่าขนาดจอของ Roblox ไม่ได้ ({ex})")
+    if qid is not None:
+        _wait_challenge_verified(qid, gen)
+        if stuck["since"]:
+            raise RobloxStuck(stuck_blocker())
     _close_stale_challenged(user_id)
     # ลบไฟล์คุกกี้ที่ทุกจอใช้ร่วมกันก่อนเปิดทุกจอ: ไม่งั้นราว 4 วินาทีหลังเปิด จอใหม่จะโหลดคุกกี้ของจอก่อนหน้า
     # จากไฟล์นี้มาทับไอดีตัวเอง แล้วโดน 403 / ขอยืนยันตัวตน และกลายเป็นไอดีเดียวกับจออื่น
@@ -750,7 +780,7 @@ def launch_one(user_id, target, force=False, verify=False, gen=None):
         start = _last_launch[0] = time.time()
     log(f"{name}: กำลังเปิดเกม")
     job = {"uid": user_id, "name": name, "before": before, "windowless": windowless, "start": start,
-           "logs_before": logs_before, "verify": verify}
+           "logs_before": logs_before, "verify": verify, "qid": qid}
     while time.time() - start < 20:
         time.sleep(0.2)
         new = {p["pid"] for p in hc.list_roblox()} - before
@@ -823,6 +853,7 @@ def run_queue(user_ids, target, force=False, verify=False):
     """เปิดทีละบัญชีต่อเนื่อง: ปล่อยจอถัดไปทันทีที่จอก่อนหน้าปิด Event แล้ว
     ให้มีจอที่กำลังโหลดพร้อมกันไม่เกิน PARALLEL จอ จอไหนไม่ขึ้นลองใหม่ให้อีก 1 ครั้ง"""
     gen = queue_gen[0]
+    qid = object()  # ใช้แยกจอของคิวนี้ ออกจากจอที่เปิดในคิวก่อนๆ
     slots = threading.Semaphore(PARALLEL)
     pending = [(uid, 0) for uid in user_ids]
     retry = []  # บัญชีที่ไม่ขึ้น รอลองใหม่ (เติมจากเธรดขั้นที่ 2)
@@ -870,7 +901,7 @@ def run_queue(user_ids, target, force=False, verify=False):
             if pending:  # ขอตั๋วของจอถัดไปไว้ระหว่างรอจอนี้ (ประหยัด ~1 วินาทีต่อจอ)
                 threading.Thread(target=accounts.prefetch, args=(pending[0][0], target), daemon=True).start()
             try:
-                job = launch_one(uid, target, force=force, verify=verify, gen=gen)
+                job = launch_one(uid, target, force=force, verify=verify, gen=gen, qid=qid)
             except QueueCancelled:
                 log("หยุดเปิดต่อ: กด ปิดทุกจอ แล้ว")
                 return
@@ -941,7 +972,7 @@ def status():
                 "games": load_settings().get("games", []), "mutex": mutex_status(procs),
                 "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
                 "groups": list_groups(), "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES,
-                "challenged": sorted(challenged), "verifying": verifying["uid"],
+                "challenged": sorted(challenged), "verifying": verifying["uid"], "waitVerify": state.get("waitVerify"),
                 "stuck": stuck_blocker()}
 
 
