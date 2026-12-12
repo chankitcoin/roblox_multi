@@ -256,3 +256,17 @@ def nudge_windows(pids, scans, on_each=None):
         if prev and u32.IsWindow(prev):
             _bring_front(prev)
     return done
+
+
+WM_SYSCOMMAND, SC_CLOSE = 0x0112, 0xF060
+u32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+
+
+def request_close(pids):
+    """สั่งปิดหน้าต่างหลักแบบกดปุ่ม X (SC_CLOSE) ให้ Roblox ปิดตัวเองแบบปกติ คืน pid ที่ส่งได้
+    Roblox มักเมินคำสั่งครั้งแรก ผู้เรียกต้องส่งซ้ำจนกว่าโปรเซสจะจบ"""
+    sent = []
+    for pid, hwnd in main_windows(pids).items():
+        if u32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0):
+            sent.append(pid)
+    return sent

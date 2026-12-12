@@ -22,6 +22,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
 
 state = {"auto": True, "log": [], "queue": None}
+# เพิ่มทุกครั้งที่กด ปิดทุกจอ: คิวที่เริ่มก่อนหน้านั้นต้องหยุด ไม่เปิดจอใหม่ขึ้นมาอีก
+queue_gen = [0]
+
+
+class QueueCancelled(Exception):
+    pass
 done_pids = set()
 lock = threading.Lock()
 
@@ -326,6 +332,7 @@ ROBLOX_LOGS = os.path.expandvars(r"%LOCALAPPDATA%\Roblox\logs")
 JOIN_TIMEOUT = 30  # รอจอก่อนหน้าเข้าเกมนานสุดกี่วินาที
 _claimed_logs = set()
 _last_job = [None]
+_recent_jobs = []  # จอที่เปิดล่าสุด (ใช้หาจอที่รอยืนยันตัวตนเพื่อปิดก่อนบัญชีถัดไปล็อกอิน)
 
 
 def _player_logs():
@@ -372,10 +379,49 @@ def _alive_for(uid):
     return any(_pid_owner(p["pid"]) == uid for p in hc.list_roblox())
 
 
+class RobloxStuck(Exception):
+    pass
+
+
+# Roblox ค้าง: จำหน้าต่างของจอที่ถูกบังคับปิดไว้เป็นตัวหลัก จอใหม่ทุกจอแครชทันทีหลังเริ่ม ~0.3 วินาที
+# หายเมื่อปิด Roblox ทุกจอแล้วรีสตาร์ท start.bat เท่านั้น จึงจำไว้จนโปรแกรมนี้รีสตาร์ท
+stuck = {"since": None, "name": None}
+
+
+def _log_says_stuck(path):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            text = f.read(20000)  # ข้อความแครชอยู่ต้นไฟล์
+    except (OSError, TypeError):
+        return False
+    return "NoReload with Tray only" in text and "SingleInstanceGuard" in text
+
+
+def _new_logs_stuck(job):
+    """มี log ใหม่ตั้งแต่เปิดจอนี้ ที่บอกว่าแครชเพราะ Roblox ค้างไหม — ดูทุกไฟล์โดยไม่จับจองเป็นของจอนี้
+    (ถ้าจองเร็วเกินไป อาจได้ log ของจออื่นที่เปิดพร้อมกัน แล้วเช็คไอดีผิดจอ) จอไหนแครชแบบนี้ก็แปลว่าค้างทั้งหมด"""
+    return any(_log_says_stuck(p) for p in _player_logs() - job["logs_before"])
+
+
+def _mark_stuck(name):
+    if stuck["since"]:
+        return
+    stuck.update(since=time.strftime("%H:%M:%S"), name=name)
+    log(f"{name}: เปิดไม่ขึ้นเพราะ Roblox ค้าง (จำหน้าต่างของจอที่ถูกบังคับปิดไว้) — "
+        f"เปิดจอใหม่จะแครชทุกจอ ต้องกด ปิดทุกจอ แล้วรีสตาร์ท start.bat ก่อน")
+
+
+def stuck_blocker():
+    if not stuck["since"]:
+        return None
+    return (f"Roblox ค้างตั้งแต่ {stuck['since']} (จอ {stuck['name']} แครชตอนเปิด) — เปิดจอใหม่จะแครชทุกจอ "
+            f"ต้องกด ปิดทุกจอ แล้วปิด start.bat เปิดใหม่ก่อน")
+
+
 def _wait_prev_joined():
     """รอจนจอที่เปิดก่อนหน้าเข้าเกมแล้ว (ไอดีล็อกแล้ว) ก่อนให้จอใหม่ล็อกอินทับคุกกี้"""
     job = _last_job[0]
-    if not job or job.get("joined"):
+    if not job or job.get("joined") or time.time() - job["start"] >= JOIN_TIMEOUT:
         return
     path = _job_log(job, max(0, job["start"] + 12 - time.time()))
     if not path:
@@ -383,17 +429,83 @@ def _wait_prev_joined():
     while time.time() - job["start"] < JOIN_TIMEOUT:
         if _join_result(path)[0] or not _alive_for(job["uid"]):
             job["joined"] = True
+            if _log_says_stuck(path):  # จอก่อนหน้าแครชเพราะ Roblox ค้าง: ไม่ต้องเปิดจอถัดไปให้แครชซ้ำ
+                job["stale"] = True
+                _mark_stuck(job["name"])
             return
         time.sleep(0.3)
     log(f"{job['name']}: ยังไม่เข้าเกมภายใน {JOIN_TIMEOUT} วินาที — เปิดจอถัดไปต่อ")
 
 
-def _kill(pids):
-    for pid in pids:
+def window_pids(owners):
+    """PID ของจอ Roblox (มีหน้าต่าง) ของบัญชีใน owners — ไม่รวมโปรเซสเบื้องหลัง (tray)
+    ห้ามปิดโปรเซสเบื้องหลังของ Roblox: ปิดแล้ว Roblox ค้าง จอใหม่ทุกจอแครชทันที
+    (log: "NoReload with Tray only" ... SingleInstanceGuard) จนกว่าจะปิด Roblox ทุกจอแล้วรีสตาร์ท"""
+    pids = [p["pid"] for p in hc.list_roblox()]
+    return [pid for pid in window_util.main_windows(pids) if _pid_owner(pid) in owners]
+
+
+CLOSE_WAIT = 8  # รอจอปิดตัวเองแบบปกติกี่วินาที ก่อนบังคับปิด
+
+
+def _kill(pids, wait=CLOSE_WAIT):
+    """ปิดจอ Roblox: สั่งปิดแบบกดปุ่ม X (SC_CLOSE) ก่อน ให้ Roblox ปิดตัวเองแบบปกติ แล้วค่อย taskkill /F จอที่ยังไม่ปิด
+    ถ้า taskkill /F จอที่ Roblox ใช้เป็นตัวหลัก Roblox จะจำหน้าต่างที่ไม่มีแล้วไว้ จอใหม่ทุกจอแครชทันที
+    (log 12/12 21:59: ปิดกลุ่ม 5 ด้วย /F แล้วเปิดจอใหม่แครช 11 ครั้งติด "NoReload with Tray only" ... error 1400)
+    คืนจำนวนที่ต้องบังคับปิด"""
+    pids = list(pids)
+    if not pids:
+        return 0
+    # Roblox มักเมินคำสั่งปิดครั้งแรก จึงส่งซ้ำทุก 1 วินาที (ทดสอบ 12/12: ส่ง 3 ครั้ง ปิดเองใน ~3.6 วินาที)
+    end = time.time() + wait
+    left = set(pids)
+    next_send = 0
+    while left and time.time() < end:
+        if time.time() >= next_send:
+            window_util.request_close(list(left))
+            next_send = time.time() + 1
+        time.sleep(0.3)
+        left &= {p["pid"] for p in hc.list_roblox()}
+    for pid in left:
         subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+    if left:
+        log(f"จอไม่ปิดเองภายใน {wait} วินาที บังคับปิด {len(left)} จอ (PID {', '.join(map(str, sorted(left)))})")
+    return len(left)
 
 
-challenged = set()  # userId ที่ Roblox ขอยืนยันตัวตน (จอพับรออยู่)
+class _Challenged(set):
+    """userId ที่ Roblox ขอยืนยันตัวตน (หายไปเมื่อเข้าเกมได้ด้วยไอดีตัวเอง) — จำไว้ใน settings.json ข้ามการรีสตาร์ท"""
+    def _save(self):
+        try:
+            save_settings({**load_settings(), "challenged": sorted(self)})
+        except Exception:
+            pass
+
+    def add(self, x):
+        if x not in self:
+            super().add(x)
+            self._save()
+
+    def discard(self, x):
+        if x in self:
+            super().discard(x)
+            self._save()
+
+
+challenged = _Challenged()
+verifying = {"uid": None, "name": ""}  # บัญชีที่กำลังเปิดจอเดียวให้ผู้ใช้ยืนยันตัวตน
+
+
+def verify_blocker():
+    """ระหว่างผู้ใช้ยืนยันตัวตนในจอที่เปิดไว้ ห้ามเปิดบัญชีอื่น (ล็อกอินใหม่จะทับคุกกี้ จอนั้นจะกลายเป็นไอดีอื่น)"""
+    uid = verifying["uid"]
+    if uid is None:
+        return None
+    if not _alive_for(uid):
+        verifying["uid"] = None
+        return None
+    return (f"กำลังรอยืนยันตัวตน {verifying['name']} — ยืนยันในจอที่เปิดขึ้นมาแล้วกดเข้าเกมให้เสร็จก่อน "
+            f"(หรือปิดจอนั้น) ถ้าเปิดบัญชีอื่นตอนนี้ จอนั้นจะกลายเป็นไอดีอื่น")
 
 
 def _watch_challenged(job, path, hours=3):
@@ -414,12 +526,45 @@ def _watch_challenged(job, path, hours=3):
             seen = ids[-1]
             if seen == job["uid"]:
                 log(f"{job['name']}: ยืนยันตัวตนแล้ว เข้าเกมสำเร็จ")
+                challenged.discard(job["uid"])
                 break
             other = next((a["username"] for a in accounts.list_accounts() if a["userId"] == seen), seen)
-            log(f"{job['name']}: จอที่รอยืนยันตัวตนเข้าเกมเป็นไอดี {other} — ปิดจอนี้แล้ว ให้ยืนยันตัวตนบัญชีนี้ก่อนเปิดใหม่")
+            log(f"{job['name']}: จอที่รอยืนยันตัวตนเข้าเกมเป็นไอดี {other} — ปิดจอนี้แล้ว กดปุ่ม ยืนยันตัวตน ของบัญชีนี้")
             _kill(job.get("shown", []))
             break
-    challenged.discard(job["uid"])
+    if verifying["uid"] == job["uid"]:
+        verifying["uid"] = None
+
+
+ROBLOX_COOKIES = os.path.expandvars(r"%LOCALAPPDATA%\Roblox\LocalStorage\RobloxCookies.dat")
+
+
+def _clear_cookie_file():
+    """ลบไฟล์คุกกี้ที่ Roblox ทุกจอใช้ร่วมกัน ก่อนเปิดจอให้ยืนยันตัวตน
+    จอที่ติดยืนยันตัวตนจะโหลดคุกกี้จากไฟล์นี้ (บัญชีที่ล็อกอินล่าสุด) มาทับไอดีตัวเองราว 4 วินาทีหลังเปิด
+    ลบทิ้งแล้วจอจะใช้แค่บัญชีที่เพิ่งล็อกอิน Roblox สร้างไฟล์ใหม่เอง (ทดสอบแล้ว 12/12)"""
+    try:
+        os.remove(ROBLOX_COOKIES)
+    except OSError:
+        pass
+
+
+def _close_stale_challenged(next_uid):
+    """ก่อนบัญชีอื่นล็อกอิน: ปิดจอที่ยังรอยืนยันตัวตน (ยังไม่เข้าเกม)
+    จอพวกนี้ใช้คุกกี้ร่วมกับ Roblox ทุกจอ พอบัญชีใหม่ล็อกอิน จอจะกลายเป็นไอดีของบัญชีใหม่
+    แล้วจะเห็นไอดีเดียวกันหลายจอ — บัญชียังขึ้นปุ่ม ยืนยันตัวตน ไว้ให้เปิดมายืนยันทีละจอ"""
+    # ดูเฉพาะจอที่เปิดในรอบนี้แล้ว log บอกว่า Roblox ขอยืนยันจริง (ไม่ใช่แค่เคยติดไว้รอบก่อน)
+    for job in list(_recent_jobs):
+        if job["uid"] == next_uid or job.get("closed") or not job.get("log"):
+            continue
+        if _join_result(job["log"])[0] != "challenge":
+            continue
+        job["challenge"] = job["closed"] = True
+        challenged.add(job["uid"])
+        pids = window_pids({job["uid"]})
+        if pids:
+            _kill(pids)
+            log(f"{job['name']}: ปิดจอที่รอยืนยันตัวตน ก่อนเปิดบัญชีถัดไป (ไม่งั้นจะกลายเป็นไอดีของบัญชีถัดไป)")
 
 
 def verify_identity(job, timeout=90):
@@ -435,14 +580,23 @@ def verify_identity(job, timeout=90):
         if st == "challenge":
             job["challenge"] = True
             challenged.add(job["uid"])
-            log(f"{job['name']}: Roblox ขอยืนยันตัวตน (Challenge) ก่อนเข้าเกม — พับจอนี้ไว้ "
-                f"เปิดจอขึ้นมายืนยันตัวตนแล้วกดเข้าเกมเองได้")
-            for pid in job.get("shown", []):
-                window_util.show_many([pid], False)
+            if job.get("closed"):
+                return False  # ถูกปิดไปแล้วก่อนบัญชีถัดไปล็อกอิน
+            if job.get("verify"):
+                verifying.update(uid=job["uid"], name=job["name"])
+                log(f"{job['name']}: เปิดจอให้ยืนยันตัวตนแล้ว — ทำตามที่ Roblox ขอในจอนั้น แล้วกดเข้าเกม")
+                for pid in job.get("shown", []):
+                    window_util.focus(pid)
+            else:
+                log(f"{job['name']}: Roblox ขอยืนยันตัวตน (Challenge) ก่อนเข้าเกม — พับจอนี้ไว้ "
+                    f"(ถ้ามีบัญชีอื่นเปิดต่อ จอนี้จะถูกปิด) กดปุ่ม ยืนยันตัวตน เพื่อเปิดจอเดียวมายืนยัน")
+                for pid in job.get("shown", []):
+                    window_util.show_many([pid], False)
             threading.Thread(target=_watch_challenged, args=(job, path), daemon=True).start()
             return False
         if st == "ok":
             if got == job["uid"]:
+                challenged.discard(job["uid"])
                 return True
             other = next((a["username"] for a in accounts.list_accounts() if a["userId"] == got), got)
             log(f"{job['name']}: เข้าเกมผิดไอดี (ได้ {other}) — ปิดจอนี้แล้วเปิดใหม่")
@@ -484,9 +638,11 @@ def _wait_safe_to_launch(timeout=30):
         time.sleep(0.2)
 
 
-def launch_one(user_id, target, force=False):
+def launch_one(user_id, target, force=False, verify=False, gen=None):
     """ขั้นที่ 1 (ทำทีละบัญชี): รอจนปลอดภัย ส่งคำสั่งเปิดเกม แล้วรอจนเห็นโปรเซสใหม่
     คืน dict สำหรับขั้นที่ 2 (wait_window) หรือ None ถ้าไม่มีโปรเซสใหม่เลย"""
+    if stuck["since"]:
+        raise RobloxStuck(stuck_blocker())
     if not force:
         msg = update_blocker()
         if msg:
@@ -494,6 +650,8 @@ def launch_one(user_id, target, force=False):
     # อย่าปิดโปรเซสเบื้องหลัง (โหมด tray) ของ Roblox เอง: ถ้าปิดทิ้ง Roblox จะยังคิดว่ามีอยู่
     # แล้วจอใหม่ crash ทันที (log: "NoReload with Tray only" ... error 1400) จนกว่าจะปิด Roblox ทุกจอ
     _wait_prev_joined()
+    if stuck["since"]:
+        raise RobloxStuck(stuck_blocker())
     before = _wait_safe_to_launch()
     # โปรเซสเดิมที่ยังไม่มีหน้าต่าง (โหมด tray / Roblox ที่ Windows เปิดเองตอนเข้าเครื่อง)
     # Roblox อาจส่งเกมเข้าโปรเซสนี้แทนการเปิดจอใหม่
@@ -503,12 +661,19 @@ def launch_one(user_id, target, force=False):
         set_start_window(layout_rect(user_id) if small_window_setting()["enabled"] else None)
     except Exception as ex:
         log(f"ตั้งค่าขนาดจอของ Roblox ไม่ได้ ({ex})")
+    _close_stale_challenged(user_id)
+    # ลบไฟล์คุกกี้ที่ทุกจอใช้ร่วมกันก่อนเปิดทุกจอ: ไม่งั้นราว 4 วินาทีหลังเปิด จอใหม่จะโหลดคุกกี้ของจอก่อนหน้า
+    # จากไฟล์นี้มาทับไอดีตัวเอง แล้วโดน 403 / ขอยืนยันตัวตน และกลายเป็นไอดีเดียวกับจออื่น
+    # (log 12/12 14:24: จอ dkajop324 เปลี่ยนเป็น rbxuid ของ oppeoo782, จอ fcjdaihuhu เปลี่ยนเป็นของ dkajop324)
+    _clear_cookie_file()
     logs_before = _player_logs()
+    if gen is not None and gen != queue_gen[0]:  # กด ปิดทุกจอ ระหว่างรอ
+        raise QueueCancelled()
     name = accounts.launch(user_id, target)
     start = _last_launch[0] = time.time()
     log(f"{name}: กำลังเปิดเกม")
     job = {"uid": user_id, "name": name, "before": before, "windowless": windowless, "start": start,
-           "logs_before": logs_before}
+           "logs_before": logs_before, "verify": verify}
     while time.time() - start < 20:
         time.sleep(0.2)
         new = {p["pid"] for p in hc.list_roblox()} - before
@@ -518,6 +683,8 @@ def launch_one(user_id, target, force=False):
                 _first_seen.setdefault(pid, now)
             job["logs_before"] = logs_before
             _last_job[0] = job
+            _recent_jobs.append(job)
+            del _recent_jobs[:-50]
             return job
         # Roblox ส่งเกมเข้าโปรเซสที่ค้างอยู่โดยไม่สร้างโปรเซสใหม่
         if windowless and window_util.main_windows(list(windowless)):
@@ -557,6 +724,13 @@ def wait_window(job):
             minimize_launched(name, shown, uid)
             return True
         # โปรเซสของบัญชีนี้หายไปหมด 15 วินาที = แครช / เครื่องหนักหน้าต่างขึ้นช้า รอได้ถึง 90 วินาที
+        if job.get("closed"):
+            return False  # ปิดไปเพราะรอยืนยันตัวตน
+        # โปรเซสหายไปแล้ว: ดู log ทันทีว่าแครชเพราะ Roblox ค้างไหม (ไม่ต้องรอ 15 วินาที)
+        if (not mine or now - last_alive > 15) and _new_logs_stuck(job):
+            job["stale"] = True
+            _mark_stuck(name)
+            return False
         if now - last_alive > 15 or now - start > 90:
             log(f"{name}: ไม่เห็นจอใหม่ภายใน {now - start:.0f} วินาที")
             return False
@@ -567,31 +741,42 @@ def _has_window(uid):
     return any(_pid_owner(pid) == uid for pid in window_util.main_windows(pids))
 
 
-def run_queue(user_ids, target, force=False):
+def run_queue(user_ids, target, force=False, verify=False):
     """เปิดทีละบัญชีต่อเนื่อง: ปล่อยจอถัดไปทันทีที่จอก่อนหน้าปิด Event แล้ว
     ให้มีจอที่กำลังโหลดพร้อมกันไม่เกิน PARALLEL จอ จอไหนไม่ขึ้นลองใหม่ให้อีก 1 ครั้ง"""
+    gen = queue_gen[0]
     slots = threading.Semaphore(PARALLEL)
     pending = [(uid, 0) for uid in user_ids]
     retry = []  # บัญชีที่ไม่ขึ้น รอลองใหม่ (เติมจากเธรดขั้นที่ 2)
     workers = []
+    stale = [False]  # Roblox ค้าง: เปิดต่อก็แครชหมด หยุดคิว
     done = 0
     total = len(user_ids)
 
     def finish(job, tries):
         try:
             ok = wait_window(job) and verify_identity(job)
-            if not ok and tries == 0 and not job.get("challenge") and not _has_window(job["uid"]):
-                retry.append(job["uid"])
+            if job.get("stale"):
+                stale[0] = True
+            if not ok and tries == 0 and not job.get("challenge") and not job.get("stale") and not _has_window(job["uid"]):
+                if gen == queue_gen[0]:
+                    retry.append(job["uid"])
         finally:
             slots.release()
 
     try:
         while pending or retry or any(t.is_alive() for t in workers):
+            if gen != queue_gen[0]:
+                log("หยุดเปิดต่อ: กด ปิดทุกจอ แล้ว")
+                return
             if not pending and retry:
                 pending.append((retry.pop(0), 1))
             if not pending:
                 time.sleep(0.3)
                 continue
+            if stale[0] or stuck["since"]:
+                log("หยุดเปิดต่อ: Roblox ค้าง — กด ปิดทุกจอ แล้วรีสตาร์ท start.bat")
+                break
             uid, tries = pending.pop(0)
             slots.acquire()  # รอให้มีช่องว่าง (จอที่กำลังโหลดไม่เกิน PARALLEL)
             msg = mutex_blocker()
@@ -607,8 +792,11 @@ def run_queue(user_ids, target, force=False):
             if pending:  # ขอตั๋วของจอถัดไปไว้ระหว่างรอจอนี้ (ประหยัด ~1 วินาทีต่อจอ)
                 threading.Thread(target=accounts.prefetch, args=(pending[0][0], target), daemon=True).start()
             try:
-                job = launch_one(uid, target, force=force)
-            except UpdatePending as ex:
+                job = launch_one(uid, target, force=force, verify=verify, gen=gen)
+            except QueueCancelled:
+                log("หยุดเปิดต่อ: กด ปิดทุกจอ แล้ว")
+                return
+            except (UpdatePending, RobloxStuck) as ex:
                 slots.release()
                 log(f"หยุดเปิดต่อ: {ex}")
                 break
@@ -627,7 +815,8 @@ def run_queue(user_ids, target, force=False):
         for t in workers:
             t.join()
     finally:
-        state["queue"] = None
+        if gen == queue_gen[0]:  # ถ้าถูกยกเลิก ปิดทุกจอ ล้างสถานะไปแล้ว (อาจมีคิวใหม่เริ่มแล้ว)
+            state["queue"] = None
 
 
 def roblox_exe():
@@ -674,7 +863,8 @@ def status():
                 "games": load_settings().get("games", []), "mutex": mutex_status(procs),
                 "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
                 "groups": list_groups(), "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES,
-                "challenged": sorted(challenged)}
+                "challenged": sorted(challenged), "verifying": verifying["uid"],
+                "stuck": stuck_blocker()}
 
 
 def mutex_owner(procs=None):
@@ -744,8 +934,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = {pid: close_pid(pid) for pid in pids}
                 return self._json({"ok": True, "result": result})
             if self.path == "/api/auto":
-                state["auto"] = bool(data.get("enabled"))
-                log("โหมดอัตโนมัติ: " + ("เปิด" if state["auto"] else "ปิด"))
+                state["auto"] = True  # ปิด Event อัตโนมัติตลอด ไม่ให้ปิดโหมดนี้แล้ว
                 return self._json({"ok": True})
             if self.path == "/api/launch":
                 exe = roblox_exe()
@@ -871,19 +1060,39 @@ class Handler(BaseHTTPRequestHandler):
                 # ปิดจอ Roblox ทุกจอของบัญชีในกลุ่มนี้
                 g = find_group(list_groups(), int(data["id"]))
                 members = set(g["userIds"])
-                pids = [p["pid"] for p in hc.list_roblox() if _pid_owner(p["pid"]) in members]
+                pids = window_pids(members)  # ไม่ปิดโปรเซสเบื้องหลัง (tray) ของ Roblox
                 if not pids:
                     return self._json({"error": f"กลุ่ม {g['name']} ยังไม่มีจอที่เปิดอยู่"}, 400)
-                for pid in pids:
-                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+                _kill(pids)
                 log(f"ปิดจอกลุ่ม {g['name']} {len(pids)} จอ")
                 return self._json({"ok": True, "count": len(pids)})
+            if self.path == "/api/verify":
+                # เปิดบัญชีที่ Roblox ขอยืนยันตัวตนใหม่ จอเดียว ให้คุกกี้เป็นของบัญชีนี้ตอนผู้ใช้ยืนยัน
+                if state["queue"]:
+                    return self._json({"error": "กำลังเปิดบัญชีอื่นอยู่ รอสักครู่"}, 409)
+                uid = int(data["userId"])
+                msg = stuck_blocker() or mutex_blocker() or (verify_blocker() if verifying["uid"] != uid else None)
+                if msg:
+                    return self._json({"error": msg}, 409)
+                verifying["uid"] = None
+                target = (data.get("target") or load_settings().get("target", "")).strip()
+                accounts.parse_target(target)
+                _kill(window_pids({uid}))  # ไม่ปิดโปรเซสเบื้องหลัง (tray) ของ Roblox
+                state["queue"] = "0/1"
+                threading.Thread(target=run_queue, args=([uid], target, False, True), daemon=True).start()
+                return self._json({"ok": True})
             if self.path == "/api/play":
                 if state["queue"]:
                     return self._json({"error": "กำลังเปิดบัญชีอื่นอยู่ รอสักครู่"}, 409)
+                msg = stuck_blocker()
+                if msg:
+                    return self._json({"error": msg}, 409)
                 msg = mutex_blocker()
                 if msg:
                     return self._json({"error": msg, "mutexBlocked": True}, 409)
+                msg = verify_blocker()
+                if msg:
+                    return self._json({"error": msg}, 409)
                 target = (data.get("target") or load_settings().get("target", "")).strip()
                 accounts.parse_target(target)
                 save_settings({**load_settings(), "target": target})
@@ -928,10 +1137,20 @@ class Handler(BaseHTTPRequestHandler):
                 pid = int(data["pid"])
                 if pid not in {p["pid"] for p in hc.list_roblox()}:
                     return self._json({"error": "ไม่ใช่โปรเซส Roblox"}, 400)
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+                if pid in window_util.main_windows([pid]):
+                    _kill([pid])
+                elif pid == mutex_guard.owner_pid():  # จอที่แย่ง Mutex ไปถือ: ต้องปิดถึงจะเปิดจอใหม่ได้
+                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+                else:
+                    # โปรเซสเบื้องหลัง (tray): บังคับปิดแล้ว Roblox ค้าง จอใหม่ทุกจอแครช — ใช้ ปิดทุกจอ แทน
+                    return self._json({"error": "ไม่ปิดโปรเซสเบื้องหลังของ Roblox ทีละตัว (ปิดแล้ว Roblox จะค้าง "
+                                                "เปิดจอใหม่ไม่ได้) ถ้าต้องการปิดจริง กด ปิดทุกจอ"}, 409)
                 log(f"PID {pid}: ปิดโปรแกรมแล้ว")
                 return self._json({"ok": True})
             if self.path == "/api/killall":
+                # ปิดทุกจอ: ไม่เหลือจอให้ Roblox จำผิด จึงบังคับปิดได้ทันที (รวมโปรเซสเบื้องหลัง) และล้างสถานะค้าง
+                queue_gen[0] += 1  # หยุดคิวที่กำลังเปิดอยู่ก่อน ไม่งั้นจอจะเด้งขึ้นมาใหม่หลังปิด
+                state["queue"] = None
                 pids = [p["pid"] for p in hc.list_roblox()]
                 for pid in pids:
                     subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
@@ -945,6 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     mutex_guard.start()
+    set.update(challenged, load_settings().get("challenged", []))
     anti_afk.start(get_pids=lambda: [p["pid"] for p in hc.list_roblox()],
                    is_busy=lambda: bool(state["queue"]) or accounts.login_state.get("running"),
                    log=log, settings=load_settings().get("antiAfk"))

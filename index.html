@@ -107,6 +107,7 @@
     <select id="smallSize" class="sizesel" onchange="api('/api/smallwindow', { size: this.value }, true)" title="ขนาดจอเล็ก"></select>
     <div id="minimize" class="toggle" style="margin-left:0" onclick="toggleMinimize()" title="เมื่อจอเกมเปิดสำเร็จ พับจอลงก่อนเปิดจอถัดไป"><div class="sw"></div><span>พับจอหลังเปิด</span></div>
   </div>
+  <div id="stuckWarn" class="mutexwarn" style="display:none"></div>
   <div id="mutexWarn" class="mutexwarn" style="display:none"></div>
   <div class="games" id="games"></div>
   <div class="groups" id="groups"></div>
@@ -120,10 +121,9 @@
   <h2>จอที่เปิดอยู่ <span class="count" id="procCount"></span></h2>
   <div class="bar">
     <button onclick="api('/api/launch')">เปิด Roblox เปล่า</button>
-    <button onclick="api('/api/close')">ปิด Event ทุกจอ</button>
     <button class="danger" onclick="killAll()">ปิดทั้งหมด</button>
     <span id="mutex" class="pill" style="padding:5px 12px"></span>
-    <div id="auto" class="toggle" onclick="toggleAuto()"><div class="sw"></div><span>ปิด Event อัตโนมัติ</span></div>
+    <span class="pill ok" style="margin-left:auto;padding:5px 12px" title="ระบบปิด ROBLOX_singletonEvent ของทุกจอให้เองตลอด ไม่ต้องกดอะไร">● จัดการ Event อัตโนมัติ</span>
   </div>
   <div class="bar afkbar">
     <div id="afk" class="toggle" style="margin-left:0" onclick="toggleAfk()"><div class="sw"></div><span>กัน AFK</span></div>
@@ -165,7 +165,6 @@ async function api(path, body = {}, quiet = false) {
   return j;
 }
 
-function toggleAuto() { auto = !auto; $('auto').classList.toggle('on', auto); api('/api/auto', { enabled: auto }); }
 function saveTarget() { const v = $('target').value.trim(); if (v) api('/api/target', { target: v }, true); }
 let minimizeOn = true, smallOn = true;
 function toggleSmall() { smallOn = !smallOn; $('small').classList.toggle('on', smallOn); api('/api/smallwindow', { enabled: smallOn }, true); }
@@ -193,7 +192,11 @@ function renderAfk(a) {
        a.lastRun ? `ล่าสุด ${a.lastRun} (${a.lastCount} จอ)` : ''].filter(Boolean).join(' · ');
 }
 
-let running = {}, challenged = new Set();
+let running = {}, challenged = new Set(), verifyingUid = null;
+function verifyAcc(id, name) {
+  if (!confirm(`เปิด ${name} จอเดียวเพื่อยืนยันตัวตน?\n\nจอเดิมของบัญชีนี้ (ถ้ามี) จะถูกปิด ทำตามที่ Roblox ขอในจอที่เปิดขึ้นมา แล้วกดเข้าเกม\nระหว่างนั้นอย่าเปิดบัญชีอื่น ไม่งั้นจอนี้จะกลายเป็นไอดีอื่น`)) return;
+  api('/api/verify', { userId: id, target: $('target').value.trim() });
+}
 function focusPid(pid) { api('/api/focus', { pid }, true); }
 function killAcc(id, name) {
   const pids = running[id] || [];
@@ -401,7 +404,6 @@ async function doRefresh() {
   try { s = await (await fetch('/api/status')).json(); }
   catch (e) { $('rows').innerHTML = $('accRows').innerHTML = '<tr><td colspan="6" class="empty">เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รัน start.bat</td></tr>'; return; }
 
-  auto = s.auto; $('auto').classList.toggle('on', auto);
   if (!targetLoaded) { $('target').value = s.target || ''; targetLoaded = true; }
   renderGames(s.games || []);
   groups = s.groups || [];
@@ -416,7 +418,7 @@ async function doRefresh() {
 
   // บัญชี (ไม่วาดใหม่ขณะกำลังพิมพ์โน้ต)
   running = {};
-  challenged = new Set(s.challenged || []);
+  challenged = new Set(s.challenged || []); verifyingUid = s.verifying ?? null;
   s.procs.forEach(p => { p.window = p.window !== false; });  // เซิร์ฟเวอร์รุ่นเก่าไม่ส่งค่านี้ ถือว่ามีจอ
   s.procs.forEach(p => { if (p.account && p.window) (running[p.account.userId] ||= []).push(p.pid); });
   const nRun = s.accounts.filter(a => running[a.userId]).length;
@@ -435,13 +437,15 @@ async function doRefresh() {
         <td>${groupCell(a.userId)}</td>
         <td>${running[a.userId]
               ? (challenged.has(a.userId)
-                  ? `<span class="pill warn" title="Roblox ขอยืนยันตัวตนก่อนเข้าเกม จอนี้ถูกพับไว้ — กด แสดงจอ แล้วยืนยันตัวตนและกดเข้าเกมเอง">⚠ รอยืนยันตัวตน</span>`
+                  ? `<span class="pill warn" title="Roblox ขอยืนยันตัวตนก่อนเข้าเกม — กด ยืนยันตัวตน เพื่อเปิดบัญชีนี้จอเดียวมายืนยัน">⚠ ${verifyingUid === a.userId ? 'กำลังยืนยันตัวตน' : 'ต้องยืนยันตัวตน'}</span>`
                   : `<span class="pill run">● เปิดอยู่</span>`) + `<small class="pid">PID ${running[a.userId].join(', ')}</small>`
+              : challenged.has(a.userId) ? '<span class="pill warn" title="Roblox ขอยืนยันตัวตนก่อนเข้าเกม — กด ยืนยันตัวตน">⚠ ต้องยืนยันตัวตน</span>'
               : a.valid ? '<span class="pill ok">พร้อม</span>'
               : a.moderated ? '<span class="pill bad" title="Roblox ลงโทษบัญชีนี้ (แบนหรือคำเตือน) กด ดูบัญชี เพื่ออ่านรายละเอียด ถ้าเป็นคำเตือนให้กดยอมรับในหน้านั้น">โดนแบน/เตือน</span>'
               : '<span class="pill bad">ต้องล็อกอินใหม่</span>'}</td>
         <td class="num" style="color:var(--dim);font-size:13px">${esc(a.lastLaunch || '—')}</td>
         <td><div class="acts">
+          ${challenged.has(a.userId) && verifyingUid !== a.userId ? `<button class="primary" ${busy ? 'disabled' : ''} onclick="verifyAcc(${a.userId}, '${esc(a.username)}')" title="ปิดจอเดิมของบัญชีนี้ แล้วเปิดใหม่จอเดียวให้ยืนยันตัวตน (ระหว่างนั้นอย่าเปิดบัญชีอื่น)">ยืนยันตัวตน</button>` : ''}
           ${running[a.userId]
             ? `<button onclick="focusPid(${running[a.userId][0]})">แสดงจอ</button><button class="danger" onclick="killAcc(${a.userId}, '${esc(a.username)}')">ปิดจอ</button>`
             : a.valid
@@ -461,6 +465,9 @@ async function doRefresh() {
   if (m.error) { me.className = 'pill bad'; me.textContent = 'Mutex: ' + m.error; me.title = ''; }
   else if (m.held) { me.className = 'pill ok'; me.textContent = `🛡 กันจอปิดต่อกัน: ทำงาน (ตั้งแต่ ${m.since})`; me.title = 'โปรแกรมถือ ROBLOX_singletonMutex ไว้ จอ Roblox จะไม่ปิดต่อกันเป็นทอดๆ'; }
   else { me.className = 'pill warn'; me.textContent = '🛡 กันจอปิดต่อกัน: รอ'; me.title = 'มีจอ Roblox เป็นจอหลักอยู่ จะเริ่มทำงานเมื่อจอนั้นปิด (ปิดจอ Roblox ทั้งหมดแล้วเปิดใหม่จะเริ่มทันที)'; }
+  const sw = $('stuckWarn');
+  sw.style.display = s.stuck ? '' : 'none';
+  if (s.stuck) sw.innerHTML = `⚠ <b>เปิดจอใหม่ไม่ได้:</b> ${esc(s.stuck)}`;
   const o = !m.held && m.owner, mw = $('mutexWarn');
   mw.style.display = o ? '' : 'none';
   if (o) {
@@ -473,15 +480,14 @@ async function doRefresh() {
   const nWin = s.procs.filter(p => p.window).length, nBg = s.procs.length - nWin;
   $('procCount').textContent = s.procs.length ? `${nWin} จอ${nBg ? ` · เบื้องหลัง ${nBg} โปรเซส` : ''}` : '';
   if (!pickingGroup) $('rows').innerHTML = s.procs.length ? s.procs.map(p => `
-    <tr class="${p.window ? '' : 'bg'}" title="${p.window ? '' : 'โปรเซสที่ Roblox ทิ้งไว้เบื้องหลังหลังปิดจอ ไม่มีหน้าต่าง กดปิดจอเพื่อปิดโปรเซสนี้ได้'}"><td>${!p.window ? '<span class="slot">–</span>' : p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
+    <tr class="${p.window ? '' : 'bg'}" title="${p.window ? '' : 'โปรเซสที่ Roblox ทิ้งไว้เบื้องหลังหลังปิดจอ ไม่มีหน้าต่าง อย่าปิดทีละตัว (Roblox จะค้าง) ถ้าต้องปิดให้กด ปิดทุกจอ'}"><td>${!p.window ? '<span class="slot">–</span>' : p.slot ? `<span class="slot on">#${p.slot}</span>` : '<span class="slot">?</span>'}</td>
     <td class="num">${p.pid}</td>
     <td class="name">${p.account ? `<b>${esc(p.account.displayName)}</b><small>@${esc(p.account.username)}${p.account.note ? ' · ' + esc(p.account.note) : ''}</small>` : '<span style="color:var(--dim)">-</span>'}</td>
     <td>${p.account ? groupCell(p.account.userId) : ''}</td>
     <td class="num">${esc(p.memory)}</td><td>${p.window ? procPill(p) : '<span class="pill">เบื้องหลัง ไม่มีจอ</span>'}</td>
     <td><div class="acts">
-      ${p.event ? `<button onclick="api('/api/close',{pid:${p.pid}})">ปิด Event</button>` : ''}
       ${p.window ? `<button onclick="focusPid(${p.pid})">แสดงจอ</button>` : ''}
-      <button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>
+      ${p.window ? `<button class="danger" onclick="if(confirm('ปิดโปรแกรม Roblox PID ${p.pid}?'))api('/api/kill',{pid:${p.pid}})">ปิดจอ</button>` : ''}
     </div></td></tr>`).join('')
     : '<tr><td colspan="7" class="empty">ยังไม่มี Roblox เปิดอยู่</td></tr>';
 
