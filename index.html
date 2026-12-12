@@ -210,7 +210,8 @@ function killOwner(pid, name) {
 }
 async function stopQueue() {
   const j = await api('/api/queue/stop', {}, true);
-  if (!j.error) toast(j.stopped ? 'หยุดคิวแล้ว จอที่เปิดอยู่ยังอยู่' : 'ไม่มีคิวที่กำลังเปิด');
+  if (j.error === 'not found') toast('เซิร์ฟเวอร์ยังเป็นเวอร์ชันเก่า ยังไม่มีปุ่มนี้ — ปิดทุกจอแล้วรีสตาร์ท start.bat ก่อน');
+  else if (!j.error) toast(j.stopped ? 'หยุดคิวแล้ว จอที่เปิดอยู่ยังอยู่' : 'ไม่มีคิวที่กำลังเปิด');
 }
 async function killAll() {
   const n = $('procCount').textContent;
