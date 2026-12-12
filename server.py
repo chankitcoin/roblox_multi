@@ -727,6 +727,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": f"กลุ่ม {g['name']} ยังไม่มีจอที่เปิดอยู่"}, 400)
                 log(f"{'แสดง' if show else 'พับ'}จอกลุ่ม {g['name']} {n} จอ")
                 return self._json({"ok": True, "count": n})
+            if self.path == "/api/group/kill":
+                # ปิดจอ Roblox ทุกจอของบัญชีในกลุ่มนี้
+                g = find_group(list_groups(), int(data["id"]))
+                members = set(g["userIds"])
+                pids = [p["pid"] for p in hc.list_roblox() if _pid_owner(p["pid"]) in members]
+                if not pids:
+                    return self._json({"error": f"กลุ่ม {g['name']} ยังไม่มีจอที่เปิดอยู่"}, 400)
+                for pid in pids:
+                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+                log(f"ปิดจอกลุ่ม {g['name']} {len(pids)} จอ")
+                return self._json({"ok": True, "count": len(pids)})
             if self.path == "/api/play":
                 if state["queue"]:
                     return self._json({"error": "กำลังเปิดบัญชีอื่นอยู่ รอสักครู่"}, 409)

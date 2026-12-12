@@ -100,6 +100,7 @@
     <button onclick="saveGame()" title="บันทึกลิงก์นี้ไว้ในรายการเกม">☆ บันทึกเกม</button>
     <button class="primary" id="playSel" onclick="play(true)">เปิดที่เลือก</button>
     <button id="playAll" onclick="play(false)">เปิดทุกบัญชี</button>
+    <button class="danger" onclick="killAll()" title="ปิดจอ Roblox ทั้งหมด (ถามยืนยันก่อน)">ปิดทุกจอ</button>
     <button id="addBtn" onclick="api('/api/account/add')">+ เพิ่มบัญชี</button>
     <button id="cancelBtn" class="danger" style="display:none" onclick="api('/api/account/cancel', {}, true)">ยกเลิกล็อกอิน</button>
     <div id="small" class="toggle" onclick="toggleSmall()" title="ย่อจอที่เปิดใหม่เป็นหน้าต่างเล็ก เรียงตามลำดับจอ (ไม่เปิดเต็มจอ)"><div class="sw"></div><span>จอเล็ก</span></div>
@@ -314,6 +315,15 @@ async function groupWindows(ev, id, show) {
   const j = await api('/api/group/windows', { id, show }, true);
   if (j.ok) toast(`${show ? 'แสดง' : 'พับ'}จอแล้ว ${j.count} จอ`);
 }
+async function killGroup(ev, id) {
+  ev.stopPropagation();
+  const g = groups.find(x => x.id === id);
+  const n = g ? g.userIds.filter(uid => (running[uid] || []).length).length : 0;
+  if (!g || !n) return toast(`กลุ่มนี้ยังไม่มีจอที่เปิดอยู่`);
+  if (!confirm(`ปิดจอทั้งหมดในกลุ่ม "${g.name}" (${n} บัญชี)?`)) return;
+  const j = await api('/api/group/kill', { id }, true);
+  if (j.ok) toast(`ปิดจอกลุ่ม ${g.name} แล้ว ${j.count} จอ`);
+}
 function setGroupFilter(id) { groupFilter = id; selected.clear(); $('chkAll').checked = false; groupsJson = ''; refresh(); }
 function addToGroup(el) {
   const uid = +el.dataset.id, v = el.value; el.value = '';
@@ -342,6 +352,7 @@ function renderGroups(total) {
         <button onclick="playGroup(event, ${g.id})" title="เปิดเกมทุกบัญชีในกลุ่มนี้">▶</button>
         <button onclick="groupWindows(event, ${g.id}, true)" title="แสดงจอทั้งกลุ่ม เรียงเป็นตาราง 2×2 ที่มุมซ้ายบน">🗖</button>
         <button onclick="groupWindows(event, ${g.id}, false)" title="พับจอทั้งกลุ่ม">🗕</button>
+        <button class="x" onclick="killGroup(event, ${g.id})" title="ปิดจอทั้งหมดในกลุ่มนี้">⏹</button>
         <button onclick="renameGroup(event, ${g.id})" title="เปลี่ยนชื่อ">✎</button>
         <button class="x" onclick="removeGroup(event, ${g.id})" title="ลบกลุ่ม">×</button></span>`).join('')
     + `<button onclick="createGroup()" title="สร้างกลุ่มใหม่ (ถ้าเลือกบัญชีไว้ จะใส่เข้ากลุ่มด้วย)">+ สร้างกลุ่ม</button>`;
