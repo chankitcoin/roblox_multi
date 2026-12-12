@@ -270,3 +270,26 @@ def request_close(pids):
         if u32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0):
             sent.append(pid)
     return sent
+
+
+WM_QUIT = 0x0012
+u32.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+
+
+def quit_tray(pids):
+    """สั่งโปรเซสเบื้องหลัง (tray) ของ Roblox ให้ออกแบบปกติ: ส่ง WM_QUIT ไปที่เธรดของไอคอนในถาด
+    (ทดสอบ 13/12: ออกเองใน 1-2 วินาที และเปิดจอใหม่ต่อได้ไม่ค้าง ต่างจาก taskkill /F ที่ทำให้ Roblox ค้าง)
+    คืน pid ที่ส่งได้ — โปรเซสที่เพิ่งเริ่มอาจยังไม่มีไอคอน (~1-5 วินาที) ให้ลองใหม่ทีหลัง"""
+    want, tids = set(pids), {}
+    buf = ctypes.create_unicode_buffer(64)
+
+    def cb(hwnd, _):
+        p = wt.DWORD()
+        tid = u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value in want and u32.GetClassNameW(hwnd, buf, 64) and buf.value == "SystrayIcon":
+            tids[p.value] = tid
+        return True
+
+    u32.EnumWindows(WNDENUMPROC(cb), 0)
+    return [pid for pid, tid in tids.items() if u32.PostThreadMessageW(tid, WM_QUIT, 0, 0)]

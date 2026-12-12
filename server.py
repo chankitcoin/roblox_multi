@@ -120,10 +120,40 @@ def label_windows():
                 pass
 
 
+_tray_seen = {}
+
+
+def _sweep_tray():
+    """ปิดโปรเซสเบื้องหลังที่ค้างอยู่เกิน 10 วินาที (เช่น Roblox เปิดเองตอนเปิดเครื่อง หรือปิดจอจากปุ่ม X ของ Roblox)
+    ไม่ทำระหว่างกำลังเปิดจอ: Roblox อาจกำลังส่งเกมเข้าโปรเซสนั้นอยู่"""
+    now = time.time()
+    pids = tray_pids()
+    for pid in list(_tray_seen):
+        if pid not in pids:
+            del _tray_seen[pid]
+    for pid in pids:
+        _tray_seen.setdefault(pid, now)
+    if state["queue"] or accounts.login_state.get("running") or now - _last_launch[0] < 30:
+        return
+    old = [pid for pid in pids if now - _tray_seen[pid] >= 10]
+    if not old or not tray_lock.acquire(blocking=False):
+        return
+    try:
+        old = [pid for pid in tray_pids() if pid in old]  # เช็คใหม่ในล็อก: อาจถูกส่งเกมเข้าไปแล้ว
+        if old and time.time() - _last_launch[0] >= HANDOFF_GAP and window_util.quit_tray(old):
+            log(f"ปิดโปรเซสเบื้องหลังของ Roblox {len(old)} ตัว")
+    finally:
+        tray_lock.release()
+
+
 def auto_loop():
     while True:
         try:
             label_windows()
+        except Exception:
+            pass
+        try:
+            _sweep_tray()
         except Exception:
             pass
         if state["auto"]:
@@ -448,6 +478,47 @@ def window_pids(owners):
 CLOSE_WAIT = 8  # รอจอปิดตัวเองแบบปกติกี่วินาที ก่อนบังคับปิด
 
 
+def tray_pids():
+    """โปรเซสเบื้องหลังของ Roblox (--launch-to-tray, ไม่มีหน้าต่าง) — Roblox สร้างเองทุกครั้งที่ปิดจอแบบปกติ
+    และตอนเปิดเครื่อง ถ้าปล่อยไว้ จอถัดไปที่เปิดจะถูกส่งเข้าโปรเซสนี้ ซึ่งยังผูกกับบัญชีของจอที่ปิดไป"""
+    pids = [p["pid"] for p in hc.list_roblox()]
+    wins = window_util.main_windows(pids)
+    return [pid for pid in pids if pid not in wins and "--launch-to-tray" in (hc.get_cmdline(pid) or "")]
+
+
+# ห้ามปิดโปรเซสเบื้องหลังตอนที่เพิ่งสั่งเปิดจอ: Roblox อาจกำลังส่งเกมเข้าโปรเซสนั้น ถ้าปิดตอนนั้น Roblox ค้าง
+# (เกิดจริง 13/12 00:34: สั่งเปิดจอขณะปิดโปรเซสเบื้องหลัง จอถัดไปแครช SingleInstanceGuard)
+# จึงให้การเปิดจอกับการปิดโปรเซสเบื้องหลังผลัดกันทำ และเว้น HANDOFF_GAP วินาทีหลังสั่งเปิดจอล่าสุด
+tray_lock = threading.Lock()
+HANDOFF_GAP = 10
+
+
+def quit_tray(timeout=12, settle=2.5):
+    """ปิดโปรเซสเบื้องหลังทุกตัวแบบปกติ (WM_QUIT ห้าม taskkill /F: Roblox จะค้าง)
+    รอจนไม่มีตัวไหนเหลือ และไม่มีตัวใหม่โผล่มาอีก settle วินาที (Roblox สร้างตัวใหม่หลังจอปิดไม่นาน) คืนจำนวนที่ปิด"""
+    with tray_lock:
+        return _quit_tray_locked(timeout, settle)
+
+
+def _quit_tray_locked(timeout, settle):
+    end = time.time() + timeout
+    quiet_since, quit = time.time(), set()
+    while time.time() < end:
+        pids = tray_pids()
+        if pids and time.time() - _last_launch[0] < HANDOFF_GAP:
+            time.sleep(0.5)  # เพิ่งสั่งเปิดจอ: รอให้ Roblox ส่งเกมเสร็จก่อน
+            continue
+        if pids:
+            quiet_since = time.time()
+            quit.update(window_util.quit_tray(pids))
+        elif time.time() - quiet_since >= settle:
+            break
+        time.sleep(0.5)
+    if quit:
+        log(f"ปิดโปรเซสเบื้องหลังของ Roblox {len(quit)} ตัว")
+    return len(quit)
+
+
 def _kill(pids, wait=CLOSE_WAIT):
     """ปิดจอ Roblox: สั่งปิดแบบกดปุ่ม X (SC_CLOSE) ก่อน ให้ Roblox ปิดตัวเองแบบปกติ แล้วค่อย taskkill /F จอที่ยังไม่ปิด
     ถ้า taskkill /F จอที่ Roblox ใช้เป็นตัวหลัก Roblox จะจำหน้าต่างที่ไม่มีแล้วไว้ จอใหม่ทุกจอแครชทันที
@@ -470,6 +541,8 @@ def _kill(pids, wait=CLOSE_WAIT):
         subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
     if left:
         log(f"จอไม่ปิดเองภายใน {wait} วินาที บังคับปิด {len(left)} จอ (PID {', '.join(map(str, sorted(left)))})")
+    if len(left) < len(pids):  # จอที่ปิดแบบปกติ Roblox จะทิ้งโปรเซสเบื้องหลังไว้ ปิดตามไปด้วย
+        quit_tray()
     return len(left)
 
 
@@ -655,7 +728,9 @@ def launch_one(user_id, target, force=False, verify=False, gen=None):
     before = _wait_safe_to_launch()
     # โปรเซสเดิมที่ยังไม่มีหน้าต่าง (โหมด tray / Roblox ที่ Windows เปิดเองตอนเข้าเครื่อง)
     # Roblox อาจส่งเกมเข้าโปรเซสนี้แทนการเปิดจอใหม่
-    windowless = {pid for pid in before - set(window_util.main_windows(list(before))) if _pid_owner(pid) is None}
+    # โปรเซสเบื้องหลัง (--launch-to-tray) ยังผูกกับบัญชีของจอที่ปิดไป จึงนับด้วยแม้จะรู้บัญชี
+    windowless = {pid for pid in before - set(window_util.main_windows(list(before)))
+                  if _pid_owner(pid) is None or "--launch-to-tray" in (hc.get_cmdline(pid) or "")}
     # ให้จอใหม่เปิดเป็นจอเล็กในช่องของมันตั้งแต่แรก (ไม่ขึ้นเต็มจอก่อนแล้วค่อยย่อ)
     try:
         set_start_window(layout_rect(user_id) if small_window_setting()["enabled"] else None)
@@ -669,8 +744,10 @@ def launch_one(user_id, target, force=False, verify=False, gen=None):
     logs_before = _player_logs()
     if gen is not None and gen != queue_gen[0]:  # กด ปิดทุกจอ ระหว่างรอ
         raise QueueCancelled()
-    name = accounts.launch(user_id, target)
-    start = _last_launch[0] = time.time()
+    with tray_lock:  # ไม่สั่งเปิดจอระหว่างกำลังปิดโปรเซสเบื้องหลัง
+        _last_launch[0] = time.time()
+        name = accounts.launch(user_id, target)
+        start = _last_launch[0] = time.time()
     log(f"{name}: กำลังเปิดเกม")
     job = {"uid": user_id, "name": name, "before": before, "windowless": windowless, "start": start,
            "logs_before": logs_before, "verify": verify}
@@ -713,7 +790,8 @@ def wait_window(job):
         wins = window_util.main_windows(mine + list(job["windowless"]))
         shown = sorted(pid for pid in wins if pid in mine)
         if not shown:
-            handed = sorted(pid for pid in wins if pid in job["windowless"] and _pid_owner(pid) is None)
+            handed = sorted(pid for pid in wins if pid in job["windowless"] and _pid_owner(pid) in (None, uid)
+                            or pid in job["windowless"] and "--launch-to-tray" in (hc.get_cmdline(pid) or ""))
             if handed:
                 remember_pid(handed[0], uid)
                 log(f"{name}: เกมเปิดในโปรเซส Roblox ที่ค้างอยู่ (PID {handed[0]}) — ผูกจอนี้กับบัญชีแล้ว")
@@ -940,7 +1018,9 @@ class Handler(BaseHTTPRequestHandler):
                 exe = roblox_exe()
                 if not exe:
                     return self._json({"error": "ไม่พบ RobloxPlayerBeta.exe"}, 404)
-                subprocess.Popen([exe], cwd=os.path.dirname(exe))
+                with tray_lock:
+                    _last_launch[0] = time.time()
+                    subprocess.Popen([exe], cwd=os.path.dirname(exe))
                 log("เปิด Roblox ใหม่")
                 return self._json({"ok": True})
             if self.path == "/api/account/add":
