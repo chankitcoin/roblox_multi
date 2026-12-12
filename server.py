@@ -152,10 +152,6 @@ def auto_loop():
             label_windows()
         except Exception:
             pass
-        try:
-            _sweep_tray()
-        except Exception:
-            pass
         if state["auto"]:
             try:
                 alive = {p["pid"] for p in hc.list_roblox()}
@@ -437,7 +433,7 @@ def _mark_stuck(name):
     if stuck["since"]:
         return
     stuck.update(since=time.strftime("%H:%M:%S"), name=name)
-    log(f"{name}: เปิดไม่ขึ้นเพราะ Roblox ค้าง (จำหน้าต่างของจอที่ถูกบังคับปิดไว้) — "
+    log(f"{name}: เปิดไม่ขึ้นเพราะ Roblox ค้าง (จำหน้าต่างของโปรเซสที่ปิดไปแล้วไว้) — "
         f"เปิดจอใหม่จะแครชทุกจอ ต้องกด ปิดทุกจอ แล้วรีสตาร์ท start.bat ก่อน")
 
 
@@ -494,7 +490,8 @@ HANDOFF_GAP = 10
 
 
 def quit_tray(timeout=12, settle=2.5):
-    """ปิดโปรเซสเบื้องหลังทุกตัวแบบปกติ (WM_QUIT ห้าม taskkill /F: Roblox จะค้าง)
+    """ปิดโปรเซสเบื้องหลังทุกตัวด้วย WM_QUIT — ยังไม่ใช้: ปลอดภัยเฉพาะตอนไม่มีจอ Roblox อื่นเปิดอยู่
+    (มีจออื่นเปิดอยู่ Roblox จะค้าง ดูหมายเหตุใน _kill)
     รอจนไม่มีตัวไหนเหลือ และไม่มีตัวใหม่โผล่มาอีก settle วินาที (Roblox สร้างตัวใหม่หลังจอปิดไม่นาน) คืนจำนวนที่ปิด"""
     with tray_lock:
         return _quit_tray_locked(timeout, settle)
@@ -541,8 +538,9 @@ def _kill(pids, wait=CLOSE_WAIT):
         subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
     if left:
         log(f"จอไม่ปิดเองภายใน {wait} วินาที บังคับปิด {len(left)} จอ (PID {', '.join(map(str, sorted(left)))})")
-    if len(left) < len(pids):  # จอที่ปิดแบบปกติ Roblox จะทิ้งโปรเซสเบื้องหลังไว้ ปิดตามไปด้วย
-        quit_tray()
+    # ไม่ปิดโปรเซสเบื้องหลังที่ Roblox ทิ้งไว้: ปิดด้วย WM_QUIT แล้ว Roblox ไม่ลบหน้าต่างของมันออกจาก
+    # หน่วยความจำร่วม (RobloxPlayerBeta.exe.shm) ถ้ายังมีจออื่นเปิดอยู่ จอใหม่จะส่งข้อความหาหน้าต่างที่ไม่มีแล้ว
+    # แล้วแครช "NoReload with Tray only" (เกิดจริง 13/12 01:42) ต้องปิดทุกจอถึงจะหาย
     return len(left)
 
 
