@@ -320,6 +320,139 @@ LAUNCH_GAP = 1.2  # เว้นระยะระหว่างจอ ไม�
 _first_seen = {}
 _last_launch = [0.0]
 
+# Roblox ทุกจอใช้ที่เก็บคุกกี้ล็อกอินร่วมกัน: จอที่ยังไม่เข้าเกม ถ้าจออื่นล็อกอินทับ จะเข้าเกมเป็นไอดีของจอนั้น
+# (log: "Security cookie value changed" แล้ว userid เป็นของอีกจอ) จึงต้องรอจอก่อนหน้าเข้าเกมก่อนเปิดจอถัดไป
+ROBLOX_LOGS = os.path.expandvars(r"%LOCALAPPDATA%\Roblox\logs")
+JOIN_TIMEOUT = 30  # รอจอก่อนหน้าเข้าเกมนานสุดกี่วินาที
+_claimed_logs = set()
+_last_job = [None]
+
+
+def _player_logs():
+    return {p for p in glob.glob(os.path.join(ROBLOX_LOGS, "*_Player_*_last.log"))
+            if "Crash" not in os.path.basename(p)}
+
+
+_log_lock = threading.Lock()
+
+
+def _job_log(job, timeout):
+    """log ไฟล์ของจอนี้ (Roblox สร้าง log ราว 5 วินาทีหลังโปรเซสเริ่ม จึงต้องรอได้)"""
+    end = time.time() + timeout
+    while True:
+        with _log_lock:
+            if job.get("log"):
+                return job["log"]
+            new = sorted(_player_logs() - job["logs_before"] - _claimed_logs, key=os.path.getctime)
+            if new:
+                _claimed_logs.add(new[0])
+                job["log"] = new[0]
+                return new[0]
+        if time.time() > end:
+            return None
+        time.sleep(0.3)
+
+
+def _join_result(path):
+    """("ok", userId) ถ้าเข้าเกมแล้ว, ("challenge", None) ถ้า Roblox ขอยืนยันตัวตนก่อนเข้าเกม, (None, None) ถ้ายังไม่รู้"""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            text = f.read()
+    except OSError:
+        return None, None
+    m = re.search(r"userid:(\d+)", text)
+    if m:
+        return "ok", int(m.group(1))
+    if re.search(r"status:403[^\n]*gamejoin\.roblox\.com", text):
+        return "challenge", None
+    return None, None
+
+
+def _alive_for(uid):
+    return any(_pid_owner(p["pid"]) == uid for p in hc.list_roblox())
+
+
+def _wait_prev_joined():
+    """รอจนจอที่เปิดก่อนหน้าเข้าเกมแล้ว (ไอดีล็อกแล้ว) ก่อนให้จอใหม่ล็อกอินทับคุกกี้"""
+    job = _last_job[0]
+    if not job or job.get("joined"):
+        return
+    path = _job_log(job, max(0, job["start"] + 12 - time.time()))
+    if not path:
+        return
+    while time.time() - job["start"] < JOIN_TIMEOUT:
+        if _join_result(path)[0] or not _alive_for(job["uid"]):
+            job["joined"] = True
+            return
+        time.sleep(0.3)
+    log(f"{job['name']}: ยังไม่เข้าเกมภายใน {JOIN_TIMEOUT} วินาที — เปิดจอถัดไปต่อ")
+
+
+def _kill(pids):
+    for pid in pids:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=0x08000000)
+
+
+challenged = set()  # userId ที่ Roblox ขอยืนยันตัวตน (จอพับรออยู่)
+
+
+def _watch_challenged(job, path, hours=3):
+    """จอที่ค้างรอยืนยันตัวตน: ถ้าภายหลังเข้าเกมได้ด้วยไอดีตัวเอง = ยืนยันแล้ว
+    ถ้าเข้าเกมเป็นไอดีอื่น (คุกกี้ของจอที่เปิดทีหลังทับ) ปิดจอนั้นทันที ไม่ให้มีสองจอใช้ไอดีเดียวกัน"""
+    end = time.time() + hours * 3600
+    seen = None
+    while time.time() < end:
+        time.sleep(3)
+        if not _alive_for(job["uid"]):
+            break
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                ids = [int(x) for x in re.findall(r"userid:(\d+)", f.read())]
+        except OSError:
+            break
+        if ids and ids[-1] != seen:
+            seen = ids[-1]
+            if seen == job["uid"]:
+                log(f"{job['name']}: ยืนยันตัวตนแล้ว เข้าเกมสำเร็จ")
+                break
+            other = next((a["username"] for a in accounts.list_accounts() if a["userId"] == seen), seen)
+            log(f"{job['name']}: จอที่รอยืนยันตัวตนเข้าเกมเป็นไอดี {other} — ปิดจอนี้แล้ว ให้ยืนยันตัวตนบัญชีนี้ก่อนเปิดใหม่")
+            _kill(job.get("shown", []))
+            break
+    challenged.discard(job["uid"])
+
+
+def verify_identity(job, timeout=90):
+    """เช็คว่าจอเข้าเกมด้วยไอดีที่ถูกต้อง คืน False ถ้าผิดแล้วปิดจอนั้นไป
+    - Roblox ขอยืนยันตัวตน: จอจะค้างหน้าแรก แล้วพอจออื่นล็อกอิน จะกลายเป็นไอดีของจอนั้น จึงต้องปิดทิ้ง
+    - เข้าเกมผิดไอดี (คุกกี้ของจออื่นทับ): ปิดแล้วเปิดใหม่"""
+    path = _job_log(job, 15)
+    if not path:
+        return True
+    end = job["start"] + timeout
+    while time.time() < end:
+        st, got = _join_result(path)
+        if st == "challenge":
+            job["challenge"] = True
+            challenged.add(job["uid"])
+            log(f"{job['name']}: Roblox ขอยืนยันตัวตน (Challenge) ก่อนเข้าเกม — พับจอนี้ไว้ "
+                f"เปิดจอขึ้นมายืนยันตัวตนแล้วกดเข้าเกมเองได้")
+            for pid in job.get("shown", []):
+                window_util.show_many([pid], False)
+            threading.Thread(target=_watch_challenged, args=(job, path), daemon=True).start()
+            return False
+        if st == "ok":
+            if got == job["uid"]:
+                return True
+            other = next((a["username"] for a in accounts.list_accounts() if a["userId"] == got), got)
+            log(f"{job['name']}: เข้าเกมผิดไอดี (ได้ {other}) — ปิดจอนี้แล้วเปิดใหม่")
+            _kill(job.get("shown", []))
+            return False
+        if not _alive_for(job["uid"]):
+            return True
+        time.sleep(1)
+    return True
+
 
 def _pid_owner(pid):
     acc = account_for_pid(pid)
@@ -360,6 +493,7 @@ def launch_one(user_id, target, force=False):
             raise UpdatePending(msg)
     # อย่าปิดโปรเซสเบื้องหลัง (โหมด tray) ของ Roblox เอง: ถ้าปิดทิ้ง Roblox จะยังคิดว่ามีอยู่
     # แล้วจอใหม่ crash ทันที (log: "NoReload with Tray only" ... error 1400) จนกว่าจะปิด Roblox ทุกจอ
+    _wait_prev_joined()
     before = _wait_safe_to_launch()
     # โปรเซสเดิมที่ยังไม่มีหน้าต่าง (โหมด tray / Roblox ที่ Windows เปิดเองตอนเข้าเครื่อง)
     # Roblox อาจส่งเกมเข้าโปรเซสนี้แทนการเปิดจอใหม่
@@ -369,10 +503,12 @@ def launch_one(user_id, target, force=False):
         set_start_window(layout_rect(user_id) if small_window_setting()["enabled"] else None)
     except Exception as ex:
         log(f"ตั้งค่าขนาดจอของ Roblox ไม่ได้ ({ex})")
+    logs_before = _player_logs()
     name = accounts.launch(user_id, target)
     start = _last_launch[0] = time.time()
     log(f"{name}: กำลังเปิดเกม")
-    job = {"uid": user_id, "name": name, "before": before, "windowless": windowless, "start": start}
+    job = {"uid": user_id, "name": name, "before": before, "windowless": windowless, "start": start,
+           "logs_before": logs_before}
     while time.time() - start < 20:
         time.sleep(0.2)
         new = {p["pid"] for p in hc.list_roblox()} - before
@@ -380,6 +516,8 @@ def launch_one(user_id, target, force=False):
             now = time.time()
             for pid in new:
                 _first_seen.setdefault(pid, now)
+            job["logs_before"] = logs_before
+            _last_job[0] = job
             return job
         # Roblox ส่งเกมเข้าโปรเซสที่ค้างอยู่โดยไม่สร้างโปรเซสใหม่
         if windowless and window_util.main_windows(list(windowless)):
@@ -414,6 +552,7 @@ def wait_window(job):
                 log(f"{name}: เกมเปิดในโปรเซส Roblox ที่ค้างอยู่ (PID {handed[0]}) — ผูกจอนี้กับบัญชีแล้ว")
                 shown = handed[:1]
         if shown:
+            job["shown"] = shown
             log(f"{name}: เปิดแล้วใน {now - start:.0f} วินาที (PID {', '.join(map(str, shown))})")
             minimize_launched(name, shown, uid)
             return True
@@ -440,8 +579,8 @@ def run_queue(user_ids, target, force=False):
 
     def finish(job, tries):
         try:
-            ok = wait_window(job)
-            if not ok and tries == 0 and not _has_window(job["uid"]):
+            ok = wait_window(job) and verify_identity(job)
+            if not ok and tries == 0 and not job.get("challenge") and not _has_window(job["uid"]):
                 retry.append(job["uid"])
         finally:
             slots.release()
@@ -534,7 +673,8 @@ def status():
                 "queue": state["queue"], "target": load_settings().get("target", ""),
                 "games": load_settings().get("games", []), "mutex": mutex_status(procs),
                 "afk": anti_afk.public_state(), "minimize": load_settings().get("minimizeOnLaunch", True),
-                "groups": list_groups(), "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES}
+                "groups": list_groups(), "smallWindow": small_window_setting(), "windowSizes": WINDOW_SIZES,
+                "challenged": sorted(challenged)}
 
 
 def mutex_owner(procs=None):

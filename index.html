@@ -193,7 +193,7 @@ function renderAfk(a) {
        a.lastRun ? `ล่าสุด ${a.lastRun} (${a.lastCount} จอ)` : ''].filter(Boolean).join(' · ');
 }
 
-let running = {};
+let running = {}, challenged = new Set();
 function focusPid(pid) { api('/api/focus', { pid }, true); }
 function killAcc(id, name) {
   const pids = running[id] || [];
@@ -416,6 +416,7 @@ async function doRefresh() {
 
   // บัญชี (ไม่วาดใหม่ขณะกำลังพิมพ์โน้ต)
   running = {};
+  challenged = new Set(s.challenged || []);
   s.procs.forEach(p => { p.window = p.window !== false; });  // เซิร์ฟเวอร์รุ่นเก่าไม่ส่งค่านี้ ถือว่ามีจอ
   s.procs.forEach(p => { if (p.account && p.window) (running[p.account.userId] ||= []).push(p.pid); });
   const nRun = s.accounts.filter(a => running[a.userId]).length;
@@ -433,7 +434,9 @@ async function doRefresh() {
         <td><input type="text" class="note" data-id="${a.userId}" value="${esc(a.note)}" placeholder="—" onchange="saveNote(this)"></td>
         <td>${groupCell(a.userId)}</td>
         <td>${running[a.userId]
-              ? `<span class="pill run">● เปิดอยู่</span><small class="pid">PID ${running[a.userId].join(', ')}</small>`
+              ? (challenged.has(a.userId)
+                  ? `<span class="pill warn" title="Roblox ขอยืนยันตัวตนก่อนเข้าเกม จอนี้ถูกพับไว้ — กด แสดงจอ แล้วยืนยันตัวตนและกดเข้าเกมเอง">⚠ รอยืนยันตัวตน</span>`
+                  : `<span class="pill run">● เปิดอยู่</span>`) + `<small class="pid">PID ${running[a.userId].join(', ')}</small>`
               : a.valid ? '<span class="pill ok">พร้อม</span>'
               : a.moderated ? '<span class="pill bad" title="Roblox ลงโทษบัญชีนี้ (แบนหรือคำเตือน) กด ดูบัญชี เพื่ออ่านรายละเอียด ถ้าเป็นคำเตือนให้กดยอมรับในหน้านั้น">โดนแบน/เตือน</span>'
               : '<span class="pill bad">ต้องล็อกอินใหม่</span>'}</td>
