@@ -874,7 +874,7 @@ def run_queue(user_ids, target, force=False, verify=False):
     try:
         while pending or retry or any(t.is_alive() for t in workers):
             if gen != queue_gen[0]:
-                log("หยุดเปิดต่อ: กด ปิดทุกจอ แล้ว")
+                log("หยุดเปิดต่อ: คิวถูกยกเลิกแล้ว")
                 return
             if not pending and retry:
                 pending.append((retry.pop(0), 1))
@@ -901,7 +901,7 @@ def run_queue(user_ids, target, force=False, verify=False):
             try:
                 job = launch_one(uid, target, force=force, verify=verify, gen=gen, qid=qid)
             except QueueCancelled:
-                log("หยุดเปิดต่อ: กด ปิดทุกจอ แล้ว")
+                log("หยุดเปิดต่อ: คิวถูกยกเลิกแล้ว")
                 return
             except (UpdatePending, RobloxStuck) as ex:
                 slots.release()
@@ -1256,6 +1256,14 @@ class Handler(BaseHTTPRequestHandler):
                                                 "เปิดจอใหม่ไม่ได้) ถ้าต้องการปิดจริง กด ปิดทุกจอ"}, 409)
                 log(f"PID {pid}: ปิดโปรแกรมแล้ว")
                 return self._json({"ok": True})
+            if self.path == "/api/queue/stop":
+                # หยุดฉุกเฉิน: เลิกเปิดบัญชีที่เหลือในคิว (รวมที่หยุดรอยืนยันตัวตน) แต่ไม่ปิดจอที่เปิดอยู่
+                had = bool(state["queue"])
+                queue_gen[0] += 1
+                state["queue"] = None
+                state["waitVerify"] = None
+                log("หยุดคิวฉุกเฉิน: เลิกเปิดบัญชีที่เหลือ (จอที่เปิดอยู่ยังอยู่)" if had else "หยุดคิว: ไม่มีคิวที่กำลังเปิด")
+                return self._json({"ok": True, "stopped": had})
             if self.path == "/api/killall":
                 # ปิดทุกจอ: ไม่เหลือจอให้ Roblox จำผิด จึงบังคับปิดได้ทันที (รวมโปรเซสเบื้องหลัง) และล้างสถานะค้าง
                 queue_gen[0] += 1  # หยุดคิวที่กำลังเปิดอยู่ก่อน ไม่งั้นจอจะเด้งขึ้นมาใหม่หลังปิด

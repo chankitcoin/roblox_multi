@@ -100,6 +100,7 @@
     <button onclick="saveGame()" title="บันทึกลิงก์นี้ไว้ในรายการเกม">☆ บันทึกเกม</button>
     <button class="primary" id="playSel" onclick="play(true)">เปิดที่เลือก</button>
     <button id="playAll" onclick="play(false)">เปิดทุกบัญชี</button>
+    <button id="stopQueue" class="danger" style="display:none" onclick="stopQueue()" title="หยุดเปิดบัญชีที่เหลือในคิวทันที (รวมที่หยุดรอยืนยันตัวตน) จอที่เปิดอยู่ไม่ถูกปิด">⏹ หยุดคิว</button>
     <button class="danger" onclick="killAll()" title="ปิดจอ Roblox ทั้งหมด (ถามยืนยันก่อน)">ปิดทุกจอ</button>
     <button id="addBtn" onclick="api('/api/account/add')">+ เพิ่มบัญชี</button>
     <button id="cancelBtn" class="danger" style="display:none" onclick="api('/api/account/cancel', {}, true)">ยกเลิกล็อกอิน</button>
@@ -206,6 +207,10 @@ function killAcc(id, name) {
 
 function killOwner(pid, name) {
   if (confirm(`ปิดจอ Roblox ของ ${name} (PID ${pid}) จอเดียว เพื่อให้เปิดจอใหม่ได้?`)) api('/api/kill', { pid });
+}
+async function stopQueue() {
+  const j = await api('/api/queue/stop', {}, true);
+  if (!j.error) toast(j.stopped ? 'หยุดคิวแล้ว จอที่เปิดอยู่ยังอยู่' : 'ไม่มีคิวที่กำลังเปิด');
 }
 async function killAll() {
   const n = $('procCount').textContent;
@@ -414,7 +419,8 @@ async function doRefresh() {
   $('playSel').disabled = $('playAll').disabled = busy || !s.accounts.length;
   $('addBtn').disabled = s.login.running;
   $('cancelBtn').style.display = s.login.running ? '' : 'none';
-  $('accStatus').textContent = busy ? (s.waitVerify ? `⚠ หยุดรอยืนยันตัวตน ${esc(s.waitVerify)} (${s.queue}) — ยืนยันในจอนั้นแล้วกดเข้าเกม คิวจะเปิดบัญชีถัดไปต่อเอง (หรือปิดจอนั้นเพื่อข้าม)` : `กำลังเปิดบัญชี ${s.queue} — รอให้แต่ละจอขึ้นก่อนเปิดจอถัดไป`) : (s.login.running || s.login.message ? s.login.message : '');
+  $('stopQueue').style.display = busy ? '' : 'none';
+  $('accStatus').textContent = busy ? (s.waitVerify ? `⚠ หยุดรอยืนยันตัวตน ${esc(s.waitVerify)} (${s.queue}) — ยืนยันในจอนั้นแล้วกดเข้าเกม คิวจะเปิดบัญชีถัดไปต่อเอง (หรือปิดจอนั้นเพื่อข้าม / กด ⏹ หยุดคิว)` : `กำลังเปิดบัญชี ${s.queue} — รอให้แต่ละจอขึ้นก่อนเปิดจอถัดไป`) : (s.login.running || s.login.message ? s.login.message : '');
 
   // บัญชี (ไม่วาดใหม่ขณะกำลังพิมพ์โน้ต)
   running = {};
